@@ -1887,7 +1887,9 @@ function go(id) { DB.cur = id; save(); loadPassage(); }
 const TA_NAMES = { 'TA 1': 'Aruṇa (Aruṇaketuka-cayanam)', 'TA 2': 'Svādhyāya-brāhmaṇam', 'TA 3': 'Cāturhotra-cayanam', 'TA 4': 'Pitṛmedha mantras', 'TA 5': 'Śīkṣā Vallī', 'TA 6': 'Mahānārāyaṇa', 'TA 7': 'Pravargya mantras', 'TA 8': 'Pravargya brāhmaṇam' };
 const COMP = k => k === 'us' || k === 'sj' || k === 'ss' || k === 'ab';
 function grpLabel(g) { const b = BUILTIN.find(x => x.grp === g); return b && b.gl ? b.gl : 'Anuvāka ' + g.split('.').pop(); }
-function dasLabel(b) { if (b.korvai) return 'Korvai'; return COMP(b.kind) ? 'Part ' + b.id.split('-').pop() : (b.kind === 'tb' ? 'Dasinī ' : 'Pañcāśat ') + b.id.split('.').pop(); }
+// the running number of each daśinī / pañcāśat within its prapāṭhaka (praśna), as the books print it after each one — e.g. TB 2.5.4.1 is 12
+const SERIAL = (() => { const c = {}, m = {}; BUILTIN.forEach(b => { if (!COMP(b.kind)) { c[b.prap] = (c[b.prap] || 0) + 1; m[b.id] = c[b.prap]; } }); return m; })();
+function dasLabel(b) { if (b.korvai) return 'Korvai'; return COMP(b.kind) ? 'Part ' + b.id.split('-').pop() : (b.kind === 'tb' ? 'Daśinī ' : 'Pañcāśat ') + b.id.split('.').pop() + (SERIAL[b.id] ? ' · ' + SERIAL[b.id] : ''); }
 function renderPicker() {
   const p = PASS, mine = !p.builtin;
   const praps = [...new Set(BUILTIN.map(b => b.prap))];
@@ -1903,7 +1905,7 @@ function renderPicker() {
   $('#pPrev').disabled = i <= 0; $('#pNext').disabled = i < 0 || i >= L.length - 1;
   const nts = []; if (p.note) nts.push(`Note from the book: “${p.note.trim()}”`); if (p.cont) nts.push('This pañcāśat runs on into the next one ([ ] in the book): its last word joins the next pañcāśat in chanting.');
   $('#pNote').hidden = !nts.length; $('#pNote').textContent = nts.join('  ·  ');
-  document.title = `${p.title} · Svara Śikṣā`;
+  document.title = `${p.title}${SERIAL[p.id] ? " (" + SERIAL[p.id] + ")" : ""} · Svara Śikṣā`;
 }
 $('#pPrap').onchange = e => { const v = e.target.value; go(v === '__mine' ? DB.passages[0].id : BUILTIN.find(b => b.prap === v).id); };
 $('#pAnu').onchange = e => go(BUILTIN.find(b => b.grp === e.target.value).id);
