@@ -297,8 +297,8 @@ table.yt{border-collapse:collapse;font-size:14px}table.yt td,table.yt th{padding
     <div class="card">
       <h2 style="margin-top:0">Backup: your recordings on any device</h2>
       <p class="note">Imported recordings and your progress are kept in this browser only. Save a backup file (keep it in Google Drive), then open the app on your phone or tablet and restore it there.</p>
-      <div class="row"><button class="btn" id="bkSave">Save backup</button><label class="btn" style="cursor:pointer">Restore from backup<input type="file" id="bkLoad" accept=".svb,application/octet-stream" hidden></label></div>
-      <div class="hint" id="bkMsg"></div>
+      <div class="row"><button class="btn" id="bkSave">Save backup</button><label class="btn" style="cursor:pointer">Restore from backup<input type="file" id="bkLoad" hidden></label></div>
+      <div class="hint" id="bkMsg2" aria-live="polite"></div>
     </div>
     <div class="card">
       <h2 style="margin-top:0">Āvartanam and pārāyaṇam</h2>
@@ -3005,7 +3005,7 @@ $$('[data-cal]').forEach(b => b.onclick = async () => {
 // ---------- init ----------
 // ---------- backup and restore: recordings (IndexedDB) and progress (localStorage) in one file ----------
 $('#bkSave').onclick = async () => {
-  const msg = $('#bkMsg'); msg.textContent = 'Collecting your recordings…';
+  const msg = $('#bkMsg2'); msg.textContent = 'Collecting your recordings…';
   try {
     save(); const keys = await idb.keys(), files = [], parts = [];
     for (const k of keys) { const b = await idb.get(k); if (!(b instanceof Blob)) continue; files.push({ key: k, type: b.type || '', size: b.size }); parts.push(b); }
@@ -3018,13 +3018,20 @@ $('#bkSave').onclick = async () => {
   } catch (e) { msg.textContent = 'Could not make the backup: ' + e.message; }
 };
 $('#bkLoad').onchange = async e => {
-  const f = e.target.files[0], msg = $('#bkMsg'); if (!f) return; e.target.value = '';
+  const f = e.target.files[0], msg = $('#bkMsg2'); if (!f) return; e.target.value = '';
+  msg.textContent = `Reading ${f.name} (${(f.size / 1048576).toFixed(0)} MB)…`;
   try {
+    // a phone or tablet may rename the file (…svb.bin, or with no extension): it is checked by its contents, not its name
+    try { await navigator.storage?.persist?.(); } catch (_) {}
+    const est = await navigator.storage?.estimate?.().catch(() => null);
+    if (est && est.quota && f.size > (est.quota - est.usage) * 0.95) throw new Error(`this device has room for about ${((est.quota - est.usage) / 1048576).toFixed(0)} MB here, and the backup is ${(f.size / 1048576).toFixed(0)} MB. Free some space and try again`);
     const top = new Uint8Array(await f.slice(0, 10).arrayBuffer());
     if (new TextDecoder().decode(top.slice(0, 6)) !== 'SVSB1\n') throw new Error('this is not a Svara Śikṣā backup file');
     const n = new DataView(top.buffer).getUint32(6), H = JSON.parse(new TextDecoder().decode(await f.slice(10, 10 + n).arrayBuffer()));
     let off = 10 + n, i = 0;
-    for (const x of H.files) { msg.textContent = `Restoring recording ${++i} of ${H.files.length}…`; await idb.put(x.key, f.slice(off, off + x.size, x.type)); off += x.size; }
+    for (const x of H.files) { msg.textContent = `Restoring recording ${++i} of ${H.files.length}…`;
+      // copied into memory first: some tablets cannot store a slice of a picked file directly
+      const part = new Blob([await f.slice(off, off + x.size).arrayBuffer()], { type: x.type }); await idb.put(x.key, part); off += x.size; }
     // progress: keep what is here and add what the backup has
     const B = H.db || {}, seen = new Set(DB.sessions.map(z => z.ts + '|' + z.pid));
     (B.sessions || []).forEach(z => { if (!seen.has(z.ts + '|' + z.pid)) DB.sessions.push(z); }); DB.sessions.sort((a, b) => a.ts - b.ts);
@@ -3033,7 +3040,7 @@ $('#bkLoad').onchange = async e => {
     BUILTIN.forEach(p => Object.assign(p, DB.meta[p.id] || {}));
     save(); msg.textContent = `Restored ${H.files.length} recordings and your progress (backup of ${(H.saved || '').slice(0, 10)}). Reloading…`;
     setTimeout(() => location.reload(), 1200);
-  } catch (x) { msg.textContent = 'Could not restore: ' + x.message; }
+  } catch (x) { msg.textContent = 'Could not restore: ' + (x && x.name === 'QuotaExceededError' ? 'this device ran out of storage space for the recordings' : x.message) + '.'; }
 };
 // ---------- pārāyaṇam: a whole chapter, line by line, the text moving with you ----------
 let YC = null, Y = null;
