@@ -194,7 +194,7 @@ table.yt{border-collapse:collapse;font-size:14px}table.yt td,table.yt th{padding
       <select id="tUnit" aria-label="Unit"><option value="1">1 sentence</option><option value="2">2 sentences</option><option value="half">Half the passage</option><option value="all">Whole passage</option></select>
       <label class="tg" id="tSwapL"><input type="checkbox" id="tSwap" checked> Then swap roles</label>
       <label class="tg" title="Slows the teacher's recording without lowering the pitch">Teacher speed <input type="range" id="refRate" min="0.7" max="1" step="0.05" aria-label="Teacher recording speed"></label><span class="note" id="refRateV"></span>
-      <button class="btn pri" id="bTeach">▶ Start with teacher</button><button class="btn" id="tPause" hidden>⏸ Pause after this</button><button class="btn" id="tAgain" hidden>↺ Hear this part again</button>
+      <button class="btn pri" id="bTeach">▶ Start with teacher</button><button class="btn" id="tPause" disabled title="Pauses when your current turn ends, so you can review before going on">⏸ Pause</button><button class="btn" id="tAgain" hidden>↺ Hear this part again</button>
       <span class="note" id="tNote"></span>
     </div>
 
@@ -2154,7 +2154,7 @@ tempoEl.oninput = () => { DB.settings.spu = +tempoEl.value; $('#tempoV').textCon
 // synthetic svara contour
 let playing = null;
 function stopPlay() { if (playing) { try { playing.stop(); } catch (e) { } playing = null; } $$('#sheet .ak.now').forEach(x => x.classList.remove('now')); syncStop(); }
-function syncStop() { $('#bStop').disabled = !(playing || run || ts); const on = !!(ts && ts.mode !== 'together'); $('#tPause').hidden = !on; $('#tAgain').hidden = !(on && ts.paused); if (on) $('#tPause').textContent = ts.paused ? '▶ Resume' : '⏸ Pause after this'; }
+function syncStop() { $('#bStop').disabled = !(playing || run || ts); const on = !!(ts && ts.mode !== 'together'); $('#tPause').hidden = $('#tMode').value === 'together'; $('#tPause').disabled = !on; $('#tAgain').hidden = !(on && ts.paused); $('#tPause').textContent = on && ts.paused ? '▶ Resume' : '⏸ Pause'; }
 function sched(i0, i1, t0, gainOut) {
   const c = AC(), S = Core.schedule(P, i0, i1, DB.settings.spu), { base, Lst, Hst } = DB.settings;
   const o = c.createOscillator(), o2 = c.createOscillator(), lp = c.createBiquadFilter(), g = c.createGain();
@@ -2468,12 +2468,12 @@ function renderTeachUI() {
   $('#bTeach').disabled = !has || !!run || !!ts;
   $('#tNote').textContent = PASS && PASS.korvai && !has ? 'The korvai lists how each daśinī ends, as taught in avartanam. Recordings rarely have it, so chant it from the marks: ▶ the svara guide, then record yourself.' : !has ? 'Needs a reference recording for this passage (♪ above, or import a whole section in Library).' : m === 'together' ? 'Use headphones, so the microphone hears only you.' : '';
 }
-$('#tMode').onchange = renderTeachUI; $('#tUnit').onchange = renderTeachUI;
+$('#tMode').onchange = () => { renderTeachUI(); syncStop(); }; $('#tUnit').onchange = renderTeachUI;
 // a pause takes effect between turns: the teacher does not start the next part until you resume
 async function pauseGate() { if (!ts || !ts.paused) return; const h = $('#liveHint').textContent; hint('Paused. Review the marks, then press ▶ Resume — or ↺ to hear this part again.'); syncStop();
   while (ts && !ts.cancel && ts.paused) await new Promise(r => setTimeout(r, 100)); }
-$('#tPause').onclick = () => { if (!ts) return; ts.paused = !ts.paused; if (!ts.paused) ts.again = false; syncStop(); if (ts.paused && !listening) hint('Pausing…'); };
-$('#tAgain').onclick = () => { if (!ts) return; ts.again = true; ts.paused = false; syncStop(); };
+$('#tPause').onclick = () => { if (!ts) return; ts.paused = !ts.paused; if (!ts.paused) ts.again = false; syncStop(); if (ts.paused) hint(listening ? 'Will pause when this turn ends…' : 'Pausing…'); };
+$('#tAgain').onclick = () => { if (!ts) return; ts.again = true; ts.paused = false; syncStop(); if (listening) hint('The teacher will play this part again when your turn ends…'); };
 function teachWait(ms) { return new Promise(res => { const t0 = Date.now(), iv = setInterval(() => { if (!ts || ts.cancel || Date.now() - t0 >= ms) { clearInterval(iv); res(); } }, 50); }); }
 function unitClip(a, b) { const fs = Core.HOP / Core.SR, t0 = refSeg[a][0] * fs, t1 = refSeg[b][1] * fs; return [refBuf._s0 + t0 - 0.05, t1 - t0 + 0.12, t0]; }
 function preloadUnit(U) { if (U && refBuf && refSeg) { const [s, d] = unitClip(U[0], U[1]); preloadClip(refBuf, s, d); } }
