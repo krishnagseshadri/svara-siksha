@@ -53,6 +53,12 @@ label.tg{display:inline-flex;gap:6px;align-items:center;min-height:44px;padding:
 .ak b{font-weight:400;font-size:clamp(24px,3.4vw,32px);line-height:1.3}
 .ak i{font-style:normal;font-size:13px;color:var(--mute);margin-top:2px}
 .noiast .ak i{display:none}
+.ak b{position:relative;display:inline-block}
+.ak .sm{position:absolute;left:50%;pointer-events:none;background:currentColor;border-radius:2px;text-decoration:none}
+.ak .sm-l{bottom:.06em;width:.62em;height:3px;transform:translateX(-50%)}
+.ak .sm-h{top:-.12em;width:3px;height:.34em;transform:translateX(-50%)}
+.ak .sm-dh{top:-.12em;width:3px;height:.34em;transform:translateX(-50%);box-shadow:-5px 0 0 currentColor;margin-left:2.5px}
+.ak .pl{font-weight:700;-webkit-text-stroke:.6px currentColor}
 .ak[data-s=L]{color:var(--lo)}.ak[data-s=H]{color:var(--hi)}
 .ak u{text-decoration:none;font-size:10px;letter-spacing:1px;color:var(--mute);height:10px}
 .ak .mk{position:absolute;left:0;right:0;bottom:1px;text-align:center;font:600 10px/1 system-ui,sans-serif;color:color-mix(in srgb,var(--bad) 70%,transparent);pointer-events:none;white-space:nowrap;border-top:1px solid currentColor;margin:0 5px;padding-top:2px}
@@ -299,6 +305,10 @@ table.yt{border-collapse:collapse;font-size:14px}table.yt td,table.yt th{padding
       <p class="note">Imported recordings and your progress are kept in this browser only. Save a backup file (keep it in Google Drive), then open the app on your phone or tablet and restore it there.</p>
       <div class="row"><button class="btn" id="bkSave">Save backup</button><label class="btn" style="cursor:pointer">Restore from backup<input type="file" id="bkLoad" hidden></label></div>
       <div class="hint" id="bkMsg2" aria-live="polite"></div>
+      <h2>Storage</h2>
+      <p class="note">New imports are stored compressed (Opus, about a tenth of the size). Recordings imported before this update are uncompressed; shrink them here. Each one is played back and checked before it replaces the original.</p>
+      <div class="row"><button class="btn" id="bkShrink">Shrink stored recordings</button><span class="note" id="bkUse"></span></div>
+      <div class="hint" id="bkMsg3" aria-live="polite"></div>
     </div>
     <div class="card">
       <h2 style="margin-top:0">Āvartanam and pārāyaṇam</h2>
@@ -1866,13 +1876,16 @@ const idb = (() => { let p; const open = () => p ||= new Promise((res, rej) => {
 const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const ANG = ['varna', 'svara', 'matra', 'balam', 'sama', 'santana'], SAM = ['anusvara', 'anunasika', 'virama', 'sandhi'];
+// the svara marks drawn by the app, thicker than the font's hairline strokes: anudātta a bar below, svarita a stroke above,
+// dīrgha svarita two strokes; the pluta numeral is set bold. The font's own marks are taken out of the text shown.
+const akH = t => { const m = /\u1CDA/.test(t) ? 'dh' : /\u0951/.test(t) ? 'h' : /\u0952/.test(t) ? 'l' : ''; return esc(t.replace(/[\u0951\u0952\u1CDA]/g, '')).replace(/(३)/g, '<span class="pl">$1</span>') + (m ? `<s class="sm sm-${m}" aria-hidden="true"></s>` : ''); };
 const SVN = { L: 'anudātta (low)', M: 'udātta (reference)', H: 'svarita (raised)' };
 let P = null, PASS = null, range = null, rangePick = false, report = null, colourBy = 'marks', selWord = null;
 let ctx = null, mic = null, take = null, refBuf = null, refSeg = null, refFor = null;
 
 // ---------- tabs ----------
 $$('nav button').forEach(b => b.onclick = () => show(b.dataset.v));
-function show(v) { $$('nav button').forEach(b => b.setAttribute('aria-selected', b.dataset.v === v)); $$('main>section').forEach(s => s.hidden = s.id !== 'v-' + v); if (v === 'parayana') { yRenderPick(); yShowRate(); if (DB.par && DB.par.prap === YC.prap && !Y) yCur(DB.par.line, true); } if (v === 'adhyayana') { if (ADH.items[PASS.id]) adhId = PASS.id; renderAdh(); } if (v === 'progress') renderProgress(); if (v === 'library') renderLib(); if (v === 'setup') renderSetup(); }
+function show(v) { $$('nav button').forEach(b => b.setAttribute('aria-selected', b.dataset.v === v)); $$('main>section').forEach(s => s.hidden = s.id !== 'v-' + v); if (v === 'parayana') { yRenderPick(); yShowRate(); if (DB.par && DB.par.prap === YC.prap && !Y) yCur(DB.par.line, true); } if (v === 'adhyayana') { if (ADH.items[PASS.id]) adhId = PASS.id; renderAdh(); } if (v === 'progress') renderProgress(); if (v === 'library') renderLib(); if (v === 'setup') { renderSetup(); showUse(); } }
 
 // ---------- passage + sheet ----------
 function curPass() { return ALL().find(p => p.id === DB.cur) || BUILTIN[0]; }
@@ -1918,7 +1931,7 @@ function renderSheet() {
     let h = `<span class="w${selWord === wi ? ' sel' : ''}" data-w="${wi}">`;
     for (let k = w.i0; k <= w.i1; k++) { const a = P.syl[k]; const rt = (a.rules || []).map(r => ({ jihva: `ः → h’ (jihvāmūlīya) before ${r.n}`, upadh: `ः → f’ (upadhmānīya) before ${r.n}`, anus_varga: `ं → ${r.nas} before ${r.n}`, viralam: `viralam: close ${r.c} before ${r.n}`, svarabhakti: `viralam: र् sounded clearly before ${r.n}` }[r.t])).filter(Boolean);
       const cls = (a.viralam ? ' vir' : '') + ((a.rules || []).some(r => r.t !== 'viralam' && r.t !== 'svarabhakti') ? ' rj' : '');
-      h += `<button class="ak${cls}" data-k="${k}" data-s="${a.svara}" title="${esc([SVN[a.svara] + (a.pracaya ? ' · pracaya' : ''), a.vm + ' mātrā', ...rt].join(' · '))}"><b>${esc(a.t)}</b><i>${esc(a.iast)}</i><u>${'•'.repeat(a.vm)}</u></button>`; }
+      h += `<button class="ak${cls}" data-k="${k}" data-s="${a.svara}" title="${esc([SVN[a.svara] + (a.pracaya ? ' · pracaya' : ''), a.vm + ' mātrā', ...rt].join(' · '))}"><b>${akH(a.t)}</b><i>${esc(a.iast)}</i><u>${'•'.repeat(a.vm)}</u></button>`; }
     h += '</span>';
     const last = P.syl[w.i1]; if (last.pauseAfter) h += `<span class="pause">${last.pauseAfter === 2 ? '॥' : '।'}</span>`;
     out.push(h);
@@ -2542,8 +2555,11 @@ function listenTurn(teacherSec, multi, opt = {}) {
         // a short pause ends the turn only when the syllables and the time agree; one of them alone needs a longer pause
         // a several-sentence turn can end only after its inner pauses have been heard (one may be chanted through, if the time is up)
         const allIn = !kIn || pz >= kIn || (pz >= kIn - 1 && said >= 0.95);
-        if (allIn && ((quiet >= qEnd && sp >= s1 && said >= 0.7) || (quiet >= 22 && sp >= 1.15 && said >= 0.9) || (quiet >= 55 && sp >= 0.8 && said >= 0.8) || (quiet >= 80 && (sp >= 0.9 || said >= 1.1)))) { endBy = 'quiet'; saidAt = said; spAt = sp; finish(true); }
-        else if (quiet >= (!allIn ? 220 : multi ? 140 : 120)) { endBy = 'gap'; finish(true); }
+        // a long turn (three sentences or more) pauses at every daṇḍa, and a breath can look like one more: such a turn ends on a
+        // short pause only once nearly all of its expected length has been chanted (otherwise a full 1.4 s silence ends it)
+        const d = kIn >= 2 ? 0.92 : 0;
+        if (allIn && ((quiet >= qEnd && sp >= s1 && said >= Math.max(0.7, d)) || (quiet >= 22 && sp >= 1.15 && said >= Math.max(0.9, d)) || (quiet >= 55 && sp >= 0.8 && said >= Math.max(0.8, d)) || (quiet >= 80 && ((sp >= 0.9 && said >= d) || said >= 1.1)))) { endBy = 'quiet'; saidAt = said; spAt = sp; finish(true); }
+        else if (quiet >= (!allIn || (d && said < 0.75) ? 220 : multi ? 140 : 120)) { endBy = 'gap'; saidAt = said; spAt = sp; finish(true); }
         else if (f - started > maxF) { endBy = 'long'; finish(true); }
       }
     });
@@ -2880,6 +2896,63 @@ function wav16(x, sr) {
   for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, Math.max(-32767, Math.min(32767, Math.round(x[i] * 32767))), true);
   return new Blob([b], { type: 'audio/wav' });
 }
+// reference recordings are kept as Opus in an Ogg file (about a tenth of the size of WAV); where this browser cannot make
+// or play one back, as plain WAV. Every new file is played back once before it replaces anything.
+const Pack = (() => {
+  let ok = null; const T = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) { let r = i << 24; for (let j = 0; j < 8; j++) r = r & 0x80000000 ? (r << 1) ^ 0x04c11db7 : r << 1; T[i] = r >>> 0; }
+  const crc = u => { let c = 0; for (let i = 0; i < u.length; i++) c = ((c << 8) ^ T[((c >>> 24) ^ u[i]) & 255]) >>> 0; return c; };
+  function page(pk, gran, seq, flag) {
+    const lac = []; pk.forEach(p => { let n = p.length; while (n >= 255) { lac.push(255); n -= 255; } lac.push(n); });
+    const len = pk.reduce((s, p) => s + p.length, 0), u = new Uint8Array(27 + lac.length + len), v = new DataView(u.buffer);
+    u.set([79, 103, 103, 83]); u[5] = flag; v.setUint32(6, gran % 4294967296, true); v.setUint32(10, Math.floor(gran / 4294967296), true);
+    v.setUint32(14, 0x53565231, true); v.setUint32(18, seq, true); u[26] = lac.length; u.set(lac, 27);
+    let o = 27 + lac.length; pk.forEach(p => { u.set(p, o); o += p.length; }); v.setUint32(22, crc(u), true); return u;
+  }
+  function ogg(pk, inRate, preskip, total) {
+    const head = new Uint8Array(19), hv = new DataView(head.buffer); head.set([...'OpusHead'].map(c => c.charCodeAt(0))); head[8] = 1; head[9] = 1;
+    hv.setUint16(10, preskip, true); hv.setUint32(12, inRate, true);
+    const ven = [...'svara-siksha'].map(c => c.charCodeAt(0)), tags = new Uint8Array(8 + 4 + ven.length + 4), tv = new DataView(tags.buffer);
+    tags.set([...'OpusTags'].map(c => c.charCodeAt(0))); tv.setUint32(8, ven.length, true); tags.set(ven, 12);
+    const out = [page([head], 0, 0, 2), page([tags], 0, 1, 0)]; let seq = 2, gran = preskip;
+    for (let i = 0; i < pk.length; i += 48) {
+      const grp = pk.slice(i, i + 48); gran += grp.reduce((s, p) => s + p.dur, 0); const last = i + 48 >= pk.length;
+      out.push(page(grp.map(p => p.b), last ? preskip + total : gran, seq++, last ? 4 : 0));
+    }
+    return new Blob(out, { type: 'audio/ogg; codecs=opus' });
+  }
+  async function opus(x, sr) {
+    if (typeof AudioEncoder === 'undefined') return null;
+    let rate = sr, y = x; const cfg = r => ({ codec: 'opus', sampleRate: r, numberOfChannels: 1, bitrate: 32000 });
+    if (!(await AudioEncoder.isConfigSupported(cfg(sr)).catch(() => ({}))).supported) {
+      if (!(await AudioEncoder.isConfigSupported(cfg(48000)).catch(() => ({}))).supported) return null;
+      const oc = new OfflineAudioContext(1, Math.ceil(x.length * 48000 / sr), 48000), b = oc.createBuffer(1, x.length, sr); b.copyToChannel(x, 0);
+      const s = oc.createBufferSource(); s.buffer = b; s.connect(oc.destination); s.start(); y = (await oc.startRendering()).getChannelData(0); rate = 48000;
+    }
+    const pk = []; let err = null, pre = 312;
+    const enc = new AudioEncoder({ output: (c, m) => { const b = new Uint8Array(c.byteLength); c.copyTo(b); pk.push({ b, dur: Math.round((c.duration || 20000) * 48 / 1000) }); }, error: e => err = e });
+    enc.configure(cfg(rate)); const F = rate / 50;
+    for (let i = 0; i < y.length; i += F * 50) {
+      const n = Math.min(F * 50, y.length - i);
+      enc.encode(new AudioData({ format: 'f32-planar', sampleRate: rate, numberOfFrames: n, numberOfChannels: 1, timestamp: Math.round(i * 1e6 / rate), data: y.slice(i, i + n) }));
+    }
+    await enc.flush(); enc.close(); if (err || !pk.length) return null;
+    return ogg(pk, sr, pre, Math.round(x.length * 48000 / sr));
+  }
+  // plays the file back and checks it is the same length as the sound that went in
+  async function check(blob, n, sr) {
+    try { const oc = new OfflineAudioContext(1, 1, sr), b = await oc.decodeAudioData(await blob.arrayBuffer()); return Math.abs(b.length - n) < sr * 0.08 && b.getChannelData(0).some(v => Math.abs(v) > 1e-4); } catch (e) { return false; }
+  }
+  async function ref(x, sr) {
+    if (ok !== false && x.length > sr * 0.3) {
+      const b = await opus(x, sr).catch(() => null);
+      if (b && (ok || await check(b, x.length, sr))) { ok = true; return b; }
+      ok = false;
+    }
+    return wav16(x, sr);
+  }
+  return { ref, opus, check };
+})();
 function framesInWorker(x, onProg) {
   return new Promise((res, rej) => {
     let wk;
@@ -2962,7 +3035,7 @@ $('#impGo').onclick = async () => {
     for (let i = 0; i < list.length; i++) {
       if (R.spans[i][1] < 0) continue;
       const [a, b] = R.spans[i], s0 = Math.max(0, (a - 30) * 160), s1 = Math.min(x.length, (b + 30) * 160);
-      await idb.put('ref:' + list[i].id, wav16(x.subarray(s0, s1), 16000));
+      await idb.put('ref:' + list[i].id, await Pack.ref(x.subarray(s0, s1), 16000));
       list[i].hasRef = true; list[i].refStart = 0; list[i].refEnd = 0; bar(0.9 + 0.1 * (i + 1) / list.length);
     }
     save(); refFor = null; refBuf = null; if (PASS && PASS.prap === prap) loadPassage(); else renderPicker();
@@ -3003,6 +3076,23 @@ $$('[data-cal]').forEach(b => b.onclick = async () => {
 });
 
 // ---------- init ----------
+async function showUse() { try { let n = 0, sz = 0, w = 0; for (const k of await idb.keys()) { const b = await idb.get(k); if (b instanceof Blob) { n++; sz += b.size; if (/wav/.test(b.type)) w++; } } $('#bkUse').textContent = `${n} recordings, ${(sz / 1048576).toFixed(1)} MB${w ? ` (${w} uncompressed)` : ''}`; } catch (e) { } }
+$('#bkShrink').onclick = async () => {
+  const msg = $('#bkMsg3'), btn = $('#bkShrink'); btn.disabled = true;
+  try {
+    const keys = (await idb.keys()).filter(k => String(k).startsWith('ref:')); let done = 0, before = 0, after = 0, kept = 0;
+    for (const k of keys) {
+      const b = await idb.get(k); if (!(b instanceof Blob) || !/wav/.test(b.type)) continue;
+      msg.textContent = `Shrinking ${done + kept + 1}…`;
+      const x = (await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await b.arrayBuffer())).getChannelData(0);
+      const o = await Pack.opus(x, 16000).catch(() => null);
+      if (o && o.size < b.size && await Pack.check(o, x.length, 16000)) { await idb.put(k, o); before += b.size; after += o.size; done++; } else kept++;
+      if (kept > 2 && !done) break;
+    }
+    msg.textContent = done ? `Shrunk ${done} recordings from ${(before / 1048576).toFixed(1)} MB to ${(after / 1048576).toFixed(1)} MB.${kept ? ` ${kept} left as they were.` : ''}` : kept ? 'This browser cannot compress recordings; they are left as they were.' : 'Nothing to shrink: all recordings are already compressed.';
+  } catch (e) { msg.textContent = 'Could not shrink the recordings: ' + e.message; }
+  btn.disabled = false; refFor = null; refBuf = null; showUse();
+};
 // ---------- backup and restore: recordings (IndexedDB) and progress (localStorage) in one file ----------
 $('#bkSave').onclick = async () => {
   const msg = $('#bkMsg2'); msg.textContent = 'Collecting your recordings…';
@@ -3070,7 +3160,7 @@ function yRender() {
       const L = C.lines[li]; let h = `<div class="yl" data-l="${li}">`;
       for (let k = L.i0; k <= L.i1; k++) {
         const a = P.syl[k], g = x._g0 + k;
-        h += `<span class="ak${a.viralam ? ' vir' : ''}" data-g="${g}" data-s="${a.svara}"><b>${esc(a.t)}</b></span>`;
+        h += `<span class="ak${a.viralam ? ' vir' : ''}" data-g="${g}" data-s="${a.svara}"><b>${akH(a.t)}</b></span>`;
         if (a.wordEnd || k === L.i1) h += a.pauseAfter ? `<span class="pause">${a.pauseAfter === 2 ? '॥' : '।'}</span> ` : ' ';
       }
       out.push(h + '</div>'); li++;
