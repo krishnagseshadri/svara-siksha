@@ -823,23 +823,25 @@ const Core = (() => {
       for (let i = 0; i < n; i += len) { let cr = 1, ci = 0; for (let j = 0; j < len / 2; j++) { const ar = re[i + j], ai = im[i + j], br = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci, bi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr; re[i + j] = ar + br; im[i + j] = ai + bi; re[i + j + len / 2] = ar - br; im[i + j + len / 2] = ai - bi; const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t; } }
     }
   }
-  let melFB = null;
-  function mel() {
-    if (melFB) return melFB;
+  const melC = {};
+  // warp: a voice whose resonances sit higher by this factor (a shorter vocal tract) is heard through filters moved up with them
+  function mel(warp = 1) {
+    if (melC[warp]) return melC[warp]; let melFB;
     const nf = 26, nfft = 512, m = h => 2595 * Math.log10(1 + h / 700), im = v => 700 * (10 ** (v / 2595) - 1);
-    const lo = m(100), hi = m(7000), pts = []; for (let i = 0; i < nf + 2; i++) pts.push(Math.floor((nfft + 1) * im(lo + (hi - lo) * i / (nf + 1)) / SR));
+    const lo = m(100), hi = m(7000), pts = []; for (let i = 0; i < nf + 2; i++) pts.push(Math.min(nfft / 2, Math.floor((nfft + 1) * im(lo + (hi - lo) * i / (nf + 1)) * warp / SR)));
     melFB = []; for (let i = 1; i <= nf; i++) { const w = new Float32Array(nfft / 2 + 1); for (let b = pts[i - 1]; b < pts[i]; b++) w[b] = (b - pts[i - 1]) / (pts[i] - pts[i - 1] || 1); for (let b = pts[i]; b < pts[i + 1]; b++) w[b] = (pts[i + 1] - b) / (pts[i + 1] - pts[i] || 1); melFB.push(w); }
-    return melFB;
+    return melC[warp] = melFB;
   }
   // MFCC every 2 frames (20 ms) to keep DTW small
-  function mfcc(x, n) {
-    const fb = mel(), out = [], re = new Float64Array(512), im = new Float64Array(512), L = 400;
+  function mfcc(x, n, warp = 1) {
+    const fb = mel(warp), out = [], en = [], re = new Float64Array(512), im = new Float64Array(512), L = 400;
     for (let f = 0; f < n; f += 2) {
       const off = f * HOP; re.fill(0); im.fill(0);
       for (let j = 0; j < L; j++) re[j] = (x[off + j] || 0) * (0.54 - 0.46 * Math.cos(2 * Math.PI * j / (L - 1)));
       fft(re, im);
       const p = new Float64Array(257); for (let b = 0; b <= 256; b++) p[b] = re[b] * re[b] + im[b] * im[b];
       const lm = fb.map(w => { let s = 0; for (let b = 0; b <= 256; b++) s += w[b] * p[b]; return Math.log(s + 1e-9); });
+      let e = 0; for (let b = 3; b <= 256; b++) e += p[b]; en.push(10 * Math.log10(e + 1e-9));
       const c = new Float32Array(12); for (let q = 1; q <= 12; q++) { let s = 0; for (let i = 0; i < 26; i++) s += lm[i] * Math.cos(Math.PI * q * (i + 0.5) / 26); c[q - 1] = s; }
       out.push(c);
     }
@@ -848,34 +850,118 @@ const Core = (() => {
     out.forEach(c => c.forEach((v, i) => mu[i] += v / out.length));
     out.forEach(c => c.forEach((v, i) => sd[i] += (v - mu[i]) ** 2 / out.length));
     out.forEach(c => c.forEach((v, i) => c[i] = (v - mu[i]) / Math.sqrt(sd[i] + 1e-6)));
-    return out;
+    out.en = en; return out;
   }
 
   // Follow the teacher: align your take to the teacher's recording of the same words (MFCC dynamic time warping),
   // then carry the teacher's syllable boundaries across. Much steadier than aligning by pitch alone, which can slip
   // whole words where several syllables share one svara. Returns frame boundaries in the take, plus the mean path cost.
-  function dtwSeg(mu, mr, refSegRel, off) {
-    const n = mu.length, m = mr.length; if (n < 4 || m < 4) return null;
-    const D = new Float32Array(n * m), B = new Uint8Array(n * m);
-    const dist = (i, j) => { let s = 0; const a = mu[i], b = mr[j]; for (let q = 0; q < 12; q++) { const d = a[q] - b[q]; s += d * d; } return Math.sqrt(s); };
-    const band = Math.max(60, Math.round(0.35 * Math.max(n, m)));
+  // the take may begin with a cough or the teacher's echo and end with a breath, and a student re-times every word and pause:
+  // the path may start anywhere in your first 2.5 s and end anywhere in your last 2.5 s, each step is weighed by the
+  // time it covers on both sides (so a slow or quick word costs nothing extra), and the spectrum's movement (deltas)
+  // is compared as well as its shape, which carries across voices far better than the shape alone.
+  let LAM = 0.3;
+  function withDelta(c) {
+    const n = c.length, out = new Array(n);
+    for (let t = 0; t < n; t++) { const g = k => c[Math.max(0, Math.min(n - 1, t + k))], v = new Float32Array(25); v.set(c[t]);
+      const a1 = g(1), b1 = g(-1), a2 = g(2), b2 = g(-2); for (let q = 0; q < 12; q++) v[12 + q] = 0.7 * ((a1[q] - b1[q]) + 2 * (a2[q] - b2[q])) / 10 * 3; out[t] = v; }
+    return out;
+  }
+  function dtwSeg(mu0, mr0, refSegRel, off) {
+    const n = mu0.length, m = mr0.length; if (n < 4 || m < 4) return null;
+    const mu = withDelta(mu0), mr = withDelta(mr0);
+    // what is much fainter than your chanting (the teacher's echo from the speaker, the room) is silence to the path,
+    // and so is the teacher's: silence then matches silence whatever its colour
+    const hush = (c, e) => { if (!e) return; const s = e.slice().sort((a, b) => a - b), top = s[Math.floor(s.length * 0.95)];
+      for (let t = 0; t < c.length; t++) if (e[t] < top - 28) { c[t] = new Float32Array(25); c[t][24] = 7; } };
+    hush(mu, mu0.en); hush(mr, mr0.en);
+    const D = new Float32Array(n * m).fill(1e30), B = new Uint8Array(n * m);
+    const dist = (i, j) => { let s = 0; const a = mu[i], b = mr[j]; for (let q = 0; q < 25; q++) { const d = a[q] - b[q]; s += d * d; } return Math.sqrt(s); };
+    // frames of yours left out at either end cost what a middling match costs, so the path neither swallows a cough nor skips your first word
+    let kap = 0; { let k = 0; for (let t = 0; t < 400; t++) { kap += dist((t * 7919) % n, (t * 104729) % m); k++; } kap = 0.75 * kap / k; } const lam = LAM * kap;
+    const S = Math.min(n - 1, 125), E = Math.min(n - 1, 125), band = Math.max(120, Math.round(0.5 * Math.max(n, m)));
     for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
-      const idx = i * m + j; if (Math.abs(j - i * m / n) > band) { D[idx] = 1e30; continue; }
-      const c = dist(i, j); if (!i && !j) { D[idx] = c; continue; }
+      if (Math.abs(j - i * m / n) > band + S) continue;
+      const idx = i * m + j, c = dist(i, j);
+      if (j === 0 && i <= S) { D[idx] = 2 * c + kap * i; B[idx] = 0; continue; }
       let best = 1e30, bb = 0;
-      if (i > 0 && D[idx - m] < best) { best = D[idx - m]; bb = 1; }
-      if (j > 0 && D[idx - 1] < best) { best = D[idx - 1]; bb = 2; }
-      if (i > 0 && j > 0 && D[idx - m - 1] <= best) { best = D[idx - m - 1]; bb = 3; }
-      D[idx] = best + c; B[idx] = bb;
+      // holding one side still while the other runs on is free in silence (pauses differ) and costs a little in speech
+      const hv = c + (mr[j][24] > 0 ? 0 : lam), hh = c + (mu[i][24] > 0 ? 0 : lam);
+      if (i > 0 && D[idx - m] + hv < best) { best = D[idx - m] + hv; bb = 1; }
+      if (j > 0 && D[idx - 1] + hh < best) { best = D[idx - 1] + hh; bb = 2; }
+      if (i > 0 && j > 0 && D[idx - m - 1] + 2 * c <= best) { best = D[idx - m - 1] + 2 * c; bb = 3; }
+      D[idx] = best; B[idx] = bb;
     }
-    if (D[n * m - 1] >= 1e29) return null;
-    const first = new Int32Array(m).fill(-1); let i = n - 1, j = m - 1, steps = 0, cost = 0;
-    while (true) { first[j] = i; cost += dist(i, j); steps++; if (!i && !j) break; const b = B[i * m + j]; if (b === 1) i--; else if (b === 2) j--; else { i--; j--; } }
-    const u = r => { const q = Math.min(m - 1, Math.max(0, r >> 1)); return off + 2 * first[q]; };   // mfcc frames are 2 hops
+    let ie = -1, bv = 1e30; for (let i = n - 1 - E; i < n; i++) { if (i < 0) continue; const v = D[i * m + m - 1] + kap * (n - 1 - i); if (v < bv) { bv = v; ie = i; } }
+    if (ie < 0 || bv >= 1e28) return null;
+    const first = new Int32Array(m).fill(-1), last = new Int32Array(m).fill(-1); let i = ie, j = m - 1, steps = 0, cost = 0;
+    while (true) { first[j] = i; if (last[j] < 0) last[j] = i; cost += dist(i, j); steps++; const b = B[i * m + j]; if (j === 0 && b === 0) break; if (b === 1) i--; else if (b === 2) j--; else { i--; j--; } if (i < 0 || j < 0) break; }
+    // a syllable that starts in the teacher's silence starts where your silence ends, not where it begins
+    const sil = j => mr[j][24] > 0;
+    const u = r => { const q = Math.min(m - 1, Math.max(0, r >> 1)); return off + 2 * (sil(q) ? last[q] : first[q]); };   // mfcc frames are 2 hops
     const N = refSegRel.length, seg = new Array(N);
-    for (let k = 0; k < N; k++) seg[k] = [u(refSegRel[k][0]), k < N - 1 ? u(refSegRel[k + 1][0]) : off + 2 * (n - 1) + 2];
+    for (let k = 0; k < N; k++) seg[k] = [u(refSegRel[k][0]), k < N - 1 ? u(refSegRel[k + 1][0]) : off + 2 * ie + 2];
     for (let k = 0; k < N; k++) { if (k && seg[k][0] < seg[k - 1][1]) seg[k][0] = seg[k - 1][1]; if (seg[k][1] <= seg[k][0]) seg[k][1] = seg[k][0] + 1; }
     return { seg, cost: cost / steps };
+  }
+  // follow the teacher with the voice warped to the teacher's: the take is heard through filters set for five vocal-tract
+  // lengths, and the one that follows the teacher most closely is kept (it also serves the varṇa comparison)
+  function followRef(x, s0, s1, rx, rn, seg, warps = [0.84, 0.92, 1, 1.08, 1.18]) {
+    const mr = mfcc(rx, rn); let best = null;
+    for (const w of warps) { const mu = mfcc(x.subarray(s0 * HOP), s1 - s0 + 1, w), d = dtwSeg(mu, mr, seg, s0); if (d && (!best || d.cost < best.cost)) best = Object.assign(d, { mu, mr, warp: w }); }
+    return best;
+  }
+  // Where are you in the text, while you chant: your voice is followed through the teacher's recording of the part as it
+  // arrives (an alignment kept up one 20 ms step at a time), so the end of your turn is judged by the words reached,
+  // not by the time taken. A slow or halting take is waited for; a finished one is not.
+  let TL = 1, TH = 15;
+  function tracker(rx, rn, warp = 1) {
+    const mr0 = mfcc(rx, rn), mr = withDelta(mr0), m = mr.length;
+    { const e = mr0.en, s = e.slice().sort((a, b) => a - b), top = s[Math.floor(s.length * 0.95)]; for (let t = 0; t < m; t++) if (e[t] < top - 28) { mr[t] = new Float32Array(25); mr[t][24] = 7; } }
+    const tail = []; let buf = new Float32Array(0), P = null, i = 0, top = -1e9, prog = 0, hist = [];
+    const mean = new Float64Array(12), sq = new Float64Array(12); let cnt = 0;
+    const fb = mel(warp), re = new Float64Array(512), im = new Float64Array(512), L = 400;
+    let kap = 0; { for (let t = 0; t < 300; t++) kap += Math.sqrt(mr[(t * 7919) % m].reduce((s, v, q) => s + (v - mr[(t * 104729 + 13) % m][q]) ** 2, 0)); kap = 0.75 * kap / 300; }
+    const lam = TL * kap;
+    function frame(seg) {
+      re.fill(0); im.fill(0); for (let j = 0; j < L; j++) re[j] = seg[j] * (0.54 - 0.46 * Math.cos(2 * Math.PI * j / (L - 1)));
+      fft(re, im); const p = new Float64Array(257); for (let b = 0; b <= 256; b++) p[b] = re[b] * re[b] + im[b] * im[b];
+      const lm = fb.map(w => { let s = 0; for (let b = 0; b <= 256; b++) s += w[b] * p[b]; return Math.log(s + 1e-9); });
+      let e = 0; for (let b = 3; b <= 256; b++) e += p[b]; e = 10 * Math.log10(e + 1e-9);
+      const c = new Float32Array(12); for (let q = 1; q <= 12; q++) { let s = 0; for (let k = 0; k < 26; k++) s += lm[k] * Math.cos(Math.PI * q * (k + 0.5) / 26); c[q - 1] = s; }
+      return { c, e };
+    }
+    function step(raw) {
+      const { c, e } = raw; top = Math.max(top, e);
+      let v;
+      if (e < top - 28 || top < -50) { v = new Float32Array(25); v[24] = 7; }
+      else {
+        cnt++; for (let q = 0; q < 12; q++) { mean[q] += (c[q] - mean[q]) / Math.min(cnt, 400); sq[q] += ((c[q] - mean[q]) ** 2 - sq[q]) / Math.min(cnt, 400); }
+        const n = new Float32Array(12); for (let q = 0; q < 12; q++) n[q] = (c[q] - mean[q]) / Math.sqrt(sq[q] + 1e-6);
+        tail.push(n); if (tail.length > 5) tail.shift();
+        v = new Float32Array(25); v.set(n); const g = k => tail[Math.max(0, Math.min(tail.length - 1, tail.length - 3 + k))];
+        if (tail.length >= 5) for (let q = 0; q < 12; q++) v[12 + q] = 0.7 * ((g(1)[q] - g(-1)[q]) + 2 * (g(2)[q] - g(-2)[q])) / 10 * 3;
+      }
+      const d = j => { let s = 0; const b = mr[j]; for (let q = 0; q < 25; q++) { const x = v[q] - b[q]; s += x * x; } return Math.sqrt(s); };
+      const C = new Float64Array(m), sil = v[24] > 0;
+      if (!P) { C[0] = 2 * d(0); for (let j = 1; j < m; j++) C[j] = C[j - 1] + d(j) + (sil ? 0 : lam); }
+      else for (let j = 0; j < m; j++) {
+        const c0 = d(j); let b = P[j] + c0 + (mr[j][24] > 0 ? 0 : lam);
+        if (j) { const h = C[j - 1] + c0 + (sil ? 0 : lam), g = P[j - 1] + 2 * c0; if (h < b) b = h; if (g < b) b = g; }
+        C[j] = b;
+      }
+      P = C; i++;
+      // the place in the teacher's recording that best explains everything heard so far
+      let bj = 0, bv = 1e30; for (let j = 0; j < m; j++) { const z = C[j] / (i + j + 1); if (z < bv) { bv = z; bj = j; } }
+      hist.push(bj); if (hist.length > TH) hist.shift();
+      const med = hist.slice().sort((a, b) => a - b)[hist.length >> 1]; prog = Math.max(prog * 0.999, (med + 1) / m);
+    }
+    return {
+      // 16 kHz samples, any length
+      push(x) { const nb = new Float32Array(buf.length + x.length); nb.set(buf); nb.set(x, buf.length); buf = nb;
+        while (buf.length >= L) { step(frame(buf.subarray(0, L))); buf = buf.slice(2 * HOP); } return prog; },
+      get prog() { return prog; }, get frames() { return i; }
+    };
   }
   // per-syllable spectral distance between user take and reference, z-scored
   function varnaDist(mu, mr, seg, speechU, speechR, raw) {
@@ -1085,7 +1171,7 @@ const Core = (() => {
     virama: ['विरामः', 'Virāma', 'Final consonants sounded, no added vowel'],
     sandhi: ['सन्धिः', 'Sandhi', 'Visarga as h’ / f’, joined words unbroken, doubled consonants held'],
   };
-  return { setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
+  return { setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 
@@ -1573,23 +1659,25 @@ const Core = (() => {
       for (let i = 0; i < n; i += len) { let cr = 1, ci = 0; for (let j = 0; j < len / 2; j++) { const ar = re[i + j], ai = im[i + j], br = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci, bi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr; re[i + j] = ar + br; im[i + j] = ai + bi; re[i + j + len / 2] = ar - br; im[i + j + len / 2] = ai - bi; const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t; } }
     }
   }
-  let melFB = null;
-  function mel() {
-    if (melFB) return melFB;
+  const melC = {};
+  // warp: a voice whose resonances sit higher by this factor (a shorter vocal tract) is heard through filters moved up with them
+  function mel(warp = 1) {
+    if (melC[warp]) return melC[warp]; let melFB;
     const nf = 26, nfft = 512, m = h => 2595 * Math.log10(1 + h / 700), im = v => 700 * (10 ** (v / 2595) - 1);
-    const lo = m(100), hi = m(7000), pts = []; for (let i = 0; i < nf + 2; i++) pts.push(Math.floor((nfft + 1) * im(lo + (hi - lo) * i / (nf + 1)) / SR));
+    const lo = m(100), hi = m(7000), pts = []; for (let i = 0; i < nf + 2; i++) pts.push(Math.min(nfft / 2, Math.floor((nfft + 1) * im(lo + (hi - lo) * i / (nf + 1)) * warp / SR)));
     melFB = []; for (let i = 1; i <= nf; i++) { const w = new Float32Array(nfft / 2 + 1); for (let b = pts[i - 1]; b < pts[i]; b++) w[b] = (b - pts[i - 1]) / (pts[i] - pts[i - 1] || 1); for (let b = pts[i]; b < pts[i + 1]; b++) w[b] = (pts[i + 1] - b) / (pts[i + 1] - pts[i] || 1); melFB.push(w); }
-    return melFB;
+    return melC[warp] = melFB;
   }
   // MFCC every 2 frames (20 ms) to keep DTW small
-  function mfcc(x, n) {
-    const fb = mel(), out = [], re = new Float64Array(512), im = new Float64Array(512), L = 400;
+  function mfcc(x, n, warp = 1) {
+    const fb = mel(warp), out = [], en = [], re = new Float64Array(512), im = new Float64Array(512), L = 400;
     for (let f = 0; f < n; f += 2) {
       const off = f * HOP; re.fill(0); im.fill(0);
       for (let j = 0; j < L; j++) re[j] = (x[off + j] || 0) * (0.54 - 0.46 * Math.cos(2 * Math.PI * j / (L - 1)));
       fft(re, im);
       const p = new Float64Array(257); for (let b = 0; b <= 256; b++) p[b] = re[b] * re[b] + im[b] * im[b];
       const lm = fb.map(w => { let s = 0; for (let b = 0; b <= 256; b++) s += w[b] * p[b]; return Math.log(s + 1e-9); });
+      let e = 0; for (let b = 3; b <= 256; b++) e += p[b]; en.push(10 * Math.log10(e + 1e-9));
       const c = new Float32Array(12); for (let q = 1; q <= 12; q++) { let s = 0; for (let i = 0; i < 26; i++) s += lm[i] * Math.cos(Math.PI * q * (i + 0.5) / 26); c[q - 1] = s; }
       out.push(c);
     }
@@ -1598,34 +1686,118 @@ const Core = (() => {
     out.forEach(c => c.forEach((v, i) => mu[i] += v / out.length));
     out.forEach(c => c.forEach((v, i) => sd[i] += (v - mu[i]) ** 2 / out.length));
     out.forEach(c => c.forEach((v, i) => c[i] = (v - mu[i]) / Math.sqrt(sd[i] + 1e-6)));
-    return out;
+    out.en = en; return out;
   }
 
   // Follow the teacher: align your take to the teacher's recording of the same words (MFCC dynamic time warping),
   // then carry the teacher's syllable boundaries across. Much steadier than aligning by pitch alone, which can slip
   // whole words where several syllables share one svara. Returns frame boundaries in the take, plus the mean path cost.
-  function dtwSeg(mu, mr, refSegRel, off) {
-    const n = mu.length, m = mr.length; if (n < 4 || m < 4) return null;
-    const D = new Float32Array(n * m), B = new Uint8Array(n * m);
-    const dist = (i, j) => { let s = 0; const a = mu[i], b = mr[j]; for (let q = 0; q < 12; q++) { const d = a[q] - b[q]; s += d * d; } return Math.sqrt(s); };
-    const band = Math.max(60, Math.round(0.35 * Math.max(n, m)));
+  // the take may begin with a cough or the teacher's echo and end with a breath, and a student re-times every word and pause:
+  // the path may start anywhere in your first 2.5 s and end anywhere in your last 2.5 s, each step is weighed by the
+  // time it covers on both sides (so a slow or quick word costs nothing extra), and the spectrum's movement (deltas)
+  // is compared as well as its shape, which carries across voices far better than the shape alone.
+  let LAM = 0.3;
+  function withDelta(c) {
+    const n = c.length, out = new Array(n);
+    for (let t = 0; t < n; t++) { const g = k => c[Math.max(0, Math.min(n - 1, t + k))], v = new Float32Array(25); v.set(c[t]);
+      const a1 = g(1), b1 = g(-1), a2 = g(2), b2 = g(-2); for (let q = 0; q < 12; q++) v[12 + q] = 0.7 * ((a1[q] - b1[q]) + 2 * (a2[q] - b2[q])) / 10 * 3; out[t] = v; }
+    return out;
+  }
+  function dtwSeg(mu0, mr0, refSegRel, off) {
+    const n = mu0.length, m = mr0.length; if (n < 4 || m < 4) return null;
+    const mu = withDelta(mu0), mr = withDelta(mr0);
+    // what is much fainter than your chanting (the teacher's echo from the speaker, the room) is silence to the path,
+    // and so is the teacher's: silence then matches silence whatever its colour
+    const hush = (c, e) => { if (!e) return; const s = e.slice().sort((a, b) => a - b), top = s[Math.floor(s.length * 0.95)];
+      for (let t = 0; t < c.length; t++) if (e[t] < top - 28) { c[t] = new Float32Array(25); c[t][24] = 7; } };
+    hush(mu, mu0.en); hush(mr, mr0.en);
+    const D = new Float32Array(n * m).fill(1e30), B = new Uint8Array(n * m);
+    const dist = (i, j) => { let s = 0; const a = mu[i], b = mr[j]; for (let q = 0; q < 25; q++) { const d = a[q] - b[q]; s += d * d; } return Math.sqrt(s); };
+    // frames of yours left out at either end cost what a middling match costs, so the path neither swallows a cough nor skips your first word
+    let kap = 0; { let k = 0; for (let t = 0; t < 400; t++) { kap += dist((t * 7919) % n, (t * 104729) % m); k++; } kap = 0.75 * kap / k; } const lam = LAM * kap;
+    const S = Math.min(n - 1, 125), E = Math.min(n - 1, 125), band = Math.max(120, Math.round(0.5 * Math.max(n, m)));
     for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
-      const idx = i * m + j; if (Math.abs(j - i * m / n) > band) { D[idx] = 1e30; continue; }
-      const c = dist(i, j); if (!i && !j) { D[idx] = c; continue; }
+      if (Math.abs(j - i * m / n) > band + S) continue;
+      const idx = i * m + j, c = dist(i, j);
+      if (j === 0 && i <= S) { D[idx] = 2 * c + kap * i; B[idx] = 0; continue; }
       let best = 1e30, bb = 0;
-      if (i > 0 && D[idx - m] < best) { best = D[idx - m]; bb = 1; }
-      if (j > 0 && D[idx - 1] < best) { best = D[idx - 1]; bb = 2; }
-      if (i > 0 && j > 0 && D[idx - m - 1] <= best) { best = D[idx - m - 1]; bb = 3; }
-      D[idx] = best + c; B[idx] = bb;
+      // holding one side still while the other runs on is free in silence (pauses differ) and costs a little in speech
+      const hv = c + (mr[j][24] > 0 ? 0 : lam), hh = c + (mu[i][24] > 0 ? 0 : lam);
+      if (i > 0 && D[idx - m] + hv < best) { best = D[idx - m] + hv; bb = 1; }
+      if (j > 0 && D[idx - 1] + hh < best) { best = D[idx - 1] + hh; bb = 2; }
+      if (i > 0 && j > 0 && D[idx - m - 1] + 2 * c <= best) { best = D[idx - m - 1] + 2 * c; bb = 3; }
+      D[idx] = best; B[idx] = bb;
     }
-    if (D[n * m - 1] >= 1e29) return null;
-    const first = new Int32Array(m).fill(-1); let i = n - 1, j = m - 1, steps = 0, cost = 0;
-    while (true) { first[j] = i; cost += dist(i, j); steps++; if (!i && !j) break; const b = B[i * m + j]; if (b === 1) i--; else if (b === 2) j--; else { i--; j--; } }
-    const u = r => { const q = Math.min(m - 1, Math.max(0, r >> 1)); return off + 2 * first[q]; };   // mfcc frames are 2 hops
+    let ie = -1, bv = 1e30; for (let i = n - 1 - E; i < n; i++) { if (i < 0) continue; const v = D[i * m + m - 1] + kap * (n - 1 - i); if (v < bv) { bv = v; ie = i; } }
+    if (ie < 0 || bv >= 1e28) return null;
+    const first = new Int32Array(m).fill(-1), last = new Int32Array(m).fill(-1); let i = ie, j = m - 1, steps = 0, cost = 0;
+    while (true) { first[j] = i; if (last[j] < 0) last[j] = i; cost += dist(i, j); steps++; const b = B[i * m + j]; if (j === 0 && b === 0) break; if (b === 1) i--; else if (b === 2) j--; else { i--; j--; } if (i < 0 || j < 0) break; }
+    // a syllable that starts in the teacher's silence starts where your silence ends, not where it begins
+    const sil = j => mr[j][24] > 0;
+    const u = r => { const q = Math.min(m - 1, Math.max(0, r >> 1)); return off + 2 * (sil(q) ? last[q] : first[q]); };   // mfcc frames are 2 hops
     const N = refSegRel.length, seg = new Array(N);
-    for (let k = 0; k < N; k++) seg[k] = [u(refSegRel[k][0]), k < N - 1 ? u(refSegRel[k + 1][0]) : off + 2 * (n - 1) + 2];
+    for (let k = 0; k < N; k++) seg[k] = [u(refSegRel[k][0]), k < N - 1 ? u(refSegRel[k + 1][0]) : off + 2 * ie + 2];
     for (let k = 0; k < N; k++) { if (k && seg[k][0] < seg[k - 1][1]) seg[k][0] = seg[k - 1][1]; if (seg[k][1] <= seg[k][0]) seg[k][1] = seg[k][0] + 1; }
     return { seg, cost: cost / steps };
+  }
+  // follow the teacher with the voice warped to the teacher's: the take is heard through filters set for five vocal-tract
+  // lengths, and the one that follows the teacher most closely is kept (it also serves the varṇa comparison)
+  function followRef(x, s0, s1, rx, rn, seg, warps = [0.84, 0.92, 1, 1.08, 1.18]) {
+    const mr = mfcc(rx, rn); let best = null;
+    for (const w of warps) { const mu = mfcc(x.subarray(s0 * HOP), s1 - s0 + 1, w), d = dtwSeg(mu, mr, seg, s0); if (d && (!best || d.cost < best.cost)) best = Object.assign(d, { mu, mr, warp: w }); }
+    return best;
+  }
+  // Where are you in the text, while you chant: your voice is followed through the teacher's recording of the part as it
+  // arrives (an alignment kept up one 20 ms step at a time), so the end of your turn is judged by the words reached,
+  // not by the time taken. A slow or halting take is waited for; a finished one is not.
+  let TL = 1, TH = 15;
+  function tracker(rx, rn, warp = 1) {
+    const mr0 = mfcc(rx, rn), mr = withDelta(mr0), m = mr.length;
+    { const e = mr0.en, s = e.slice().sort((a, b) => a - b), top = s[Math.floor(s.length * 0.95)]; for (let t = 0; t < m; t++) if (e[t] < top - 28) { mr[t] = new Float32Array(25); mr[t][24] = 7; } }
+    const tail = []; let buf = new Float32Array(0), P = null, i = 0, top = -1e9, prog = 0, hist = [];
+    const mean = new Float64Array(12), sq = new Float64Array(12); let cnt = 0;
+    const fb = mel(warp), re = new Float64Array(512), im = new Float64Array(512), L = 400;
+    let kap = 0; { for (let t = 0; t < 300; t++) kap += Math.sqrt(mr[(t * 7919) % m].reduce((s, v, q) => s + (v - mr[(t * 104729 + 13) % m][q]) ** 2, 0)); kap = 0.75 * kap / 300; }
+    const lam = TL * kap;
+    function frame(seg) {
+      re.fill(0); im.fill(0); for (let j = 0; j < L; j++) re[j] = seg[j] * (0.54 - 0.46 * Math.cos(2 * Math.PI * j / (L - 1)));
+      fft(re, im); const p = new Float64Array(257); for (let b = 0; b <= 256; b++) p[b] = re[b] * re[b] + im[b] * im[b];
+      const lm = fb.map(w => { let s = 0; for (let b = 0; b <= 256; b++) s += w[b] * p[b]; return Math.log(s + 1e-9); });
+      let e = 0; for (let b = 3; b <= 256; b++) e += p[b]; e = 10 * Math.log10(e + 1e-9);
+      const c = new Float32Array(12); for (let q = 1; q <= 12; q++) { let s = 0; for (let k = 0; k < 26; k++) s += lm[k] * Math.cos(Math.PI * q * (k + 0.5) / 26); c[q - 1] = s; }
+      return { c, e };
+    }
+    function step(raw) {
+      const { c, e } = raw; top = Math.max(top, e);
+      let v;
+      if (e < top - 28 || top < -50) { v = new Float32Array(25); v[24] = 7; }
+      else {
+        cnt++; for (let q = 0; q < 12; q++) { mean[q] += (c[q] - mean[q]) / Math.min(cnt, 400); sq[q] += ((c[q] - mean[q]) ** 2 - sq[q]) / Math.min(cnt, 400); }
+        const n = new Float32Array(12); for (let q = 0; q < 12; q++) n[q] = (c[q] - mean[q]) / Math.sqrt(sq[q] + 1e-6);
+        tail.push(n); if (tail.length > 5) tail.shift();
+        v = new Float32Array(25); v.set(n); const g = k => tail[Math.max(0, Math.min(tail.length - 1, tail.length - 3 + k))];
+        if (tail.length >= 5) for (let q = 0; q < 12; q++) v[12 + q] = 0.7 * ((g(1)[q] - g(-1)[q]) + 2 * (g(2)[q] - g(-2)[q])) / 10 * 3;
+      }
+      const d = j => { let s = 0; const b = mr[j]; for (let q = 0; q < 25; q++) { const x = v[q] - b[q]; s += x * x; } return Math.sqrt(s); };
+      const C = new Float64Array(m), sil = v[24] > 0;
+      if (!P) { C[0] = 2 * d(0); for (let j = 1; j < m; j++) C[j] = C[j - 1] + d(j) + (sil ? 0 : lam); }
+      else for (let j = 0; j < m; j++) {
+        const c0 = d(j); let b = P[j] + c0 + (mr[j][24] > 0 ? 0 : lam);
+        if (j) { const h = C[j - 1] + c0 + (sil ? 0 : lam), g = P[j - 1] + 2 * c0; if (h < b) b = h; if (g < b) b = g; }
+        C[j] = b;
+      }
+      P = C; i++;
+      // the place in the teacher's recording that best explains everything heard so far
+      let bj = 0, bv = 1e30; for (let j = 0; j < m; j++) { const z = C[j] / (i + j + 1); if (z < bv) { bv = z; bj = j; } }
+      hist.push(bj); if (hist.length > TH) hist.shift();
+      const med = hist.slice().sort((a, b) => a - b)[hist.length >> 1]; prog = Math.max(prog * 0.999, (med + 1) / m);
+    }
+    return {
+      // 16 kHz samples, any length
+      push(x) { const nb = new Float32Array(buf.length + x.length); nb.set(buf); nb.set(x, buf.length); buf = nb;
+        while (buf.length >= L) { step(frame(buf.subarray(0, L))); buf = buf.slice(2 * HOP); } return prog; },
+      get prog() { return prog; }, get frames() { return i; }
+    };
   }
   // per-syllable spectral distance between user take and reference, z-scored
   function varnaDist(mu, mr, seg, speechU, speechR, raw) {
@@ -1835,7 +2007,7 @@ const Core = (() => {
     virama: ['विरामः', 'Virāma', 'Final consonants sounded, no added vowel'],
     sandhi: ['सन्धिः', 'Sandhi', 'Visarga as h’ / f’, joined words unbroken, doubled consonants held'],
   };
-  return { setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
+  return { setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 </script>
@@ -2229,9 +2401,9 @@ function runLocal(op, a, prog) {
     let R = Core.score(F, P, opt);
     // with the teacher's recording: find your syllables by following the teacher's (not by pitch alone), then judge them
     if (a.ref && a.ref.seg && a.ref.seg.length === a.syl.length) { let s0 = 0, s1 = F.n - 1; while (s0 < F.n && !F.speech[s0]) s0++; while (s1 > s0 && !F.speech[s1]) s1--;
-      if (s1 - s0 > 20) { const mr = Core.mfcc(a.ref.rx, a.ref.n), mu = Core.mfcc(x.subarray(s0 * Core.HOP), s1 - s0 + 1), d = Core.dtwSeg(mu, mr, a.ref.seg, s0);
+      if (s1 - s0 > 20) { const d = Core.followRef(x, s0, s1, a.ref.rx, a.ref.n, a.ref.seg), mu = d && d.mu;
         if (d) { const o2 = Object.assign({}, opt, { seg: d.seg }), R0 = Core.score(F, P, o2);
-          if (R0) { const z = Core.varnaDist(mu, mr, d.seg.map(([s, e]) => [s - s0, e - s0]), F.speech.subarray(s0), null, true); R = (z && Core.score(F, P, o2, z)) || R0; R.byRef = true; } } } }
+          if (R0) { const z = Core.varnaDist(mu, d.mr, d.seg.map(([s, e]) => [s - s0, e - s0]), F.speech.subarray(s0), null, true); R = (z && Core.score(F, P, o2, z)) || R0; R.byRef = true; R.warp = d.warp; } } } }
     if (R && a.ref && !R.byRef) { const ua = R.seg[0][0], ub = R.seg[R.seg.length - 1][1];
       const mr = Core.mfcc(a.ref.rx, a.ref.n), mu = Core.mfcc(x.subarray(ua * Core.HOP), ub - ua);
       const z = Core.varnaDist(mu, mr, R.seg.map(([s, e]) => [s - ua, e - ua]), F.speech.subarray(ua), null, true);
@@ -2252,9 +2424,9 @@ onmessage = e => { const { id, op, a } = e.data; try { let out;
     let R = Core.score(F, P, opt);
     // with the teacher's recording: find your syllables by following the teacher's (not by pitch alone), then judge them
     if (a.ref && a.ref.seg && a.ref.seg.length === a.syl.length) { let s0 = 0, s1 = F.n - 1; while (s0 < F.n && !F.speech[s0]) s0++; while (s1 > s0 && !F.speech[s1]) s1--;
-      if (s1 - s0 > 20) { const mr = Core.mfcc(a.ref.rx, a.ref.n), mu = Core.mfcc(x.subarray(s0 * Core.HOP), s1 - s0 + 1), d = Core.dtwSeg(mu, mr, a.ref.seg, s0);
+      if (s1 - s0 > 20) { const d = Core.followRef(x, s0, s1, a.ref.rx, a.ref.n, a.ref.seg), mu = d && d.mu;
         if (d) { const o2 = Object.assign({}, opt, { seg: d.seg }), R0 = Core.score(F, P, o2);
-          if (R0) { const z = Core.varnaDist(mu, mr, d.seg.map(([s, e]) => [s - s0, e - s0]), F.speech.subarray(s0), null, true); R = (z && Core.score(F, P, o2, z)) || R0; R.byRef = true; } } } }
+          if (R0) { const z = Core.varnaDist(mu, d.mr, d.seg.map(([s, e]) => [s - s0, e - s0]), F.speech.subarray(s0), null, true); R = (z && Core.score(F, P, o2, z)) || R0; R.byRef = true; R.warp = d.warp; } } } }
     if (R && a.ref && !R.byRef) { const ua = R.seg[0][0], ub = R.seg[R.seg.length - 1][1];
       const mr = Core.mfcc(a.ref.rx, a.ref.n), mu = Core.mfcc(x.subarray(ua * Core.HOP), ub - ua);
       const z = Core.varnaDist(mu, mr, R.seg.map(([s, e]) => [s - ua, e - ua]), F.speech.subarray(ua), null, true);
@@ -2522,16 +2694,21 @@ function listenTurn(teacherSec, multi, opt = {}) {
     const pre = [], recent = [];
     const pace = Math.min(1.5, Math.max(0.6, ts.pace || 1));
     let f = 0, started = -1, loudRun = 0, quiet = 0, preN = 0, done = false, lastLoud = 0, nuc = 0; const cnt = nucCounter(), nsyl = opt.nsyl || 0;
-    const maxF = Math.round((teacherSec * pace * 1.8 + 3) * 100), expF = teacherSec * pace * 100;
+    const maxF = Math.round((teacherSec * pace * 1.8 + 3) * 100), maxF2 = Math.round((teacherSec * pace * 2.6 + 6) * 100), expF = teacherSec * pace * 100;
     const qEnd = opt.repeat ? 45 : multi ? 40 : 35;
     live.trace = []; live.mode = 'free'; listening = true;
     const finish = ok => {
-      if (done) return; done = true; listening = false; mic.sink = null; clearInterval(iv); (window.__ends ||= []).push({ endBy, sp: +spAt.toFixed(2), said: +saidAt.toFixed(2), quiet, pz, kIn });
+      if (done) return; done = true; listening = false; mic.sink = null; clearInterval(iv); (window.__ends ||= []).push({ endBy, sp: +spAt.toFixed(2), said: +saidAt.toFixed(2), quiet, pz, kIn, prog: T ? +prog.toFixed(2) : null });
+      // what was recorded before you began (the teacher's echo, the room) is left out of the take
+      if (trimAt > 0) { let k = trimAt; while (k > 0 && chunks.length > 1 && chunks[0].length <= k) { k -= chunks[0].length; chunks.shift(); } if (k > 0 && chunks.length) chunks[0] = chunks[0].subarray(k); }
       if (ok && started >= 0 && (endBy === 'gap' || spAt >= 0.95)) learnNuc(nuc, nsyl);
-      if (ok && started >= 0 && (endBy === 'gap' || (endBy === 'quiet' && (spAt >= 0.95 || (!nsyl && saidAt >= 0.95))))) { const r = (lastLoud - started) / Math.max(60, teacherSec * 100); if (r > 0.55 && r < 2) ts.pace = ts.pace ? ts.pace * 0.6 + r * 0.4 : r; }
+      if (ok && started >= 0 && (endBy === 'gap' || ((endBy === 'quiet' || endBy === 'words') && (spAt >= 0.95 || (!nsyl && saidAt >= 0.95))))) { const r = (lastLoud - started) / Math.max(60, teacherSec * 100); if (r > 0.55 && r < 2) ts.pace = ts.pace ? ts.pace * 0.6 + r * 0.4 : r; }
       res(ok ? { chunks, sr } : null);
     };
     let endBy = '', saidAt = 0, spAt = 0, pz = 0, lastResume = 0; const kIn = opt.kIn || 0;
+    // where you are in the words (followed against the teacher's recording of this part), when that recording is at hand
+    let T = null; try { if (opt.track && opt.track.n > 30) T = Core.tracker(opt.track.rx, opt.track.n, DB.settings.warp || 1); } catch (e) { T = null; }
+    const ring = []; let fed = false, rawN = 0, trimAt = 0, prog = 0;
     const stream = Core.makeStream((fi, hz, db) => {
       f++; if (f < 25) return;   // ignore the teacher's echo tail
       const t = c.currentTime, voiced = hz > 0 && db > floor + 10;
@@ -2558,12 +2735,25 @@ function listenTurn(teacherSec, multi, opt = {}) {
         // a long turn (three sentences or more) pauses at every daṇḍa, and a breath can look like one more: such a turn ends on a
         // short pause only once nearly all of its expected length has been chanted (otherwise a full 1.4 s silence ends it)
         const d = kIn >= 2 ? 0.92 : 0;
+        if (T) {
+          // the words decide: a short pause ends the turn once you have reached the last words; while words remain, you may stop
+          // to think for up to 4.5 s. Only if the following fails (far past the time, words still 'missing') does the clock decide.
+          prog = T.prog;
+          if (said >= 0.5 && ((quiet >= qEnd && prog >= 0.9) || (quiet >= 80 && prog >= 0.85))) { endBy = 'words'; saidAt = said; spAt = sp; finish(true); }
+          else if (quiet >= (prog >= 0.85 ? (multi ? 140 : 120) : said >= 1.4 ? 220 : 450)) { endBy = 'gap'; saidAt = said; spAt = sp; finish(true); }
+          else if (f - started > (prog >= 0.85 ? maxF : maxF2)) { endBy = 'long'; finish(true); }
+          return;
+        }
         if (allIn && ((quiet >= qEnd && sp >= s1 && said >= Math.max(0.7, d)) || (quiet >= 22 && sp >= 1.15 && said >= Math.max(0.9, d)) || (quiet >= 55 && sp >= 0.8 && said >= Math.max(0.8, d)) || (quiet >= 80 && ((sp >= 0.9 && said >= d) || said >= 1.1)))) { endBy = 'quiet'; saidAt = said; spAt = sp; finish(true); }
         else if (quiet >= (!allIn || (d && said < 0.75) ? 220 : multi ? 140 : 120)) { endBy = 'gap'; saidAt = said; spAt = sp; finish(true); }
         else if (f - started > maxF) { endBy = 'long'; finish(true); }
       }
     });
-    mic.sink = ch => { chunks.push(Float32Array.from(ch)); stream(Core.resample(ch, sr)); };
+    mic.sink = ch => { chunks.push(Float32Array.from(ch)); rawN += ch.length; const r = Core.resample(ch, sr), was = started; stream(r);
+      if (started >= 0 && was < 0) trimAt = Math.max(0, rawN - Math.round(sr * 0.6));
+      if (!T) return;
+      if (started < 0) { ring.push(r); let L = 0; for (const q of ring) L += q.length; while (ring.length > 1 && L - ring[0].length > 6400) L -= ring.shift().length; }
+      else { if (!fed) { fed = true; for (const q of ring) T.push(q); } else T.push(r); } };
     const t0 = Date.now(); const iv = setInterval(() => { if (!ts || ts.cancel) finish(false); else if (started < 0 && Date.now() - t0 > 15000) finish(false); }, 100);
   });
 }
@@ -2577,6 +2767,7 @@ async function scoreTurnNow(a, b, cap) {
   const n = cap.chunks.reduce((p, q) => p + q.length, 0), all = new Float32Array(n); let o = 0; for (const q of cap.chunks) { all.set(q, o); o += q.length; }
   const ref = cap.ref;
   let R = null; try { R = await CW('take', { all, sr: cap.sr, base: DB.settings.base, floor: DB.settings.noise ?? undefined, opt: { Lst: DB.settings.Lst, Hst: DB.settings.Hst, strict: DB.settings.strict }, syl: cap.syl, ref }, null, null, { ch: 'take', timeout: 90000 }); } catch (e) { R = null; }
+  if (R && R.warp) DB.settings.warp = Math.round(((DB.settings.warp || 1) * 0.7 + R.warp * 0.3) * 50) / 50;
   const buf = ctx.createBuffer(1, all.length || 1, cap.sr); if (all.length) buf.copyToChannel(all, 0);
   return { R, buf };
 }
@@ -2597,7 +2788,7 @@ async function startTeach() {
   const turn = async (a, b, label, repeat) => {
     markTurn(a, b); cue(); hint(label); $('#nowAk').textContent = 'You';
     let multi = false; for (let k = a; k < b; k++) if (P.syl[k].pauseAfter) multi = true;
-    const cap = await listenTurn((refSeg[b][1] / 100 - refSeg[a][0] / 100) / refRate(), multi, { repeat, second: repeat === false, nsyl: b - a + 1, kIn: (() => { let k = 0; for (let j = a; j < b; j++) if (P.syl[j].pauseAfter) k++; return k; })() });
+    const cap = await listenTurn((refSeg[b][1] / 100 - refSeg[a][0] / 100) / refRate(), multi, { repeat, second: repeat === false, nsyl: b - a + 1, track: { rx: refBuf._x.subarray(refSeg[a][0] * Core.HOP, refSeg[b][1] * Core.HOP + 800), n: refSeg[b][1] - refSeg[a][0] }, kIn: (() => { let k = 0; for (let j = a; j < b; j++) if (P.syl[j].pauseAfter) k++; return k; })() });
     markTurn(null);
     if (!cap) { if (ts && !ts.cancel) hint('No voice heard. Moving on.'); return null; }
     const entry = { a, b, label, R: null, buf: null, who: 'you' }; ts.results.push(entry); renderTeach();
