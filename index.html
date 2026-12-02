@@ -2821,8 +2821,8 @@ function listenTurn(teacherSec, multi, opt = {}) {
           // the words decide: a short pause ends the turn once you have reached the last words; while words remain, you may stop
           // to think for up to 4.5 s. Only if the following fails (far past the time, words still 'missing') does the clock decide.
           prog = T.prog;
-          if ((quiet >= qEnd && prog >= 0.9 && said >= 0.65) || (quiet >= 80 && prog >= 0.85 && said >= 0.5)) { endBy = 'words'; saidAt = said; spAt = sp; finish(true); }
-          else if (quiet >= (prog >= 0.85 ? (multi ? 140 : 120) : said >= 1.4 ? 220 : 450)) { endBy = 'gap'; saidAt = said; spAt = sp; finish(true); }
+          if ((quiet >= qEnd && prog >= 0.9 && said >= 0.85) || (quiet >= 80 && prog >= 0.88 && said >= 0.75)) { endBy = 'words'; saidAt = said; spAt = sp; finish(true); }
+          else if (quiet >= (prog >= 0.85 && said >= 0.75 ? (multi ? 140 : 120) : said >= 1.4 ? 220 : 450)) { endBy = 'gap'; saidAt = said; spAt = sp; finish(true); }
           else if (f - started > (prog >= 0.85 ? maxF : maxF2)) { endBy = 'long'; finish(true); }
           return;
         }
@@ -3672,7 +3672,7 @@ function yListenLine(l, R) {
         if (!fed) fed = Math.max(0, ch.f0 - 10);
         if (f - fed >= 5) { T.push(M.slice(fed, f)); fed = f; } prog = T.prog;
         // a short pause ends the line once its last words are reached; while words remain you may stop for up to 4 s
-        if ((quiet >= 35 && prog >= 0.9 && said >= 0.65) || (quiet >= 80 && prog >= 0.85 && said >= 0.5)) { how = 'words'; spAt = 1; fin(true); }
+        if ((quiet >= 35 && prog >= 0.9 && said >= 0.85) || (quiet >= 80 && prog >= 0.88 && said >= 0.75)) { how = 'words'; spAt = 1; fin(true); }
         else if (quiet >= (prog >= 0.85 ? 110 : said >= 1.5 ? 200 : 400)) { how = 'gap'; fin(true); }
         else if (said > (prog >= 0.85 ? 2.5 : 3.5) + 5 / exp) fin(true);
         return;
