@@ -70,9 +70,12 @@ label.tg{display:inline-flex;gap:6px;align-items:center;min-height:44px;padding:
 #akTip{position:fixed;z-index:50;background:var(--card,light-dark(#fff,#1d1c19));color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:10px 12px;box-shadow:0 8px 24px rgba(0,0,0,.25);font-size:14px;line-height:1.4;pointer-events:none}
 #akTip .tt-h{font-size:20px;margin-bottom:4px}#akTip .tt-i{margin-top:6px;padding-left:8px;border-left:3px solid #b06d00}#akTip .tt-i.bad{border-left-color:var(--bad)}
 #mkLegend{font-size:13px}
-.ak.r-good{background:light-dark(#f6fbf8,#18201a)}.ak.r-ok{background:light-dark(#fcfaf3,#222019)}.ak.r-bad{background:light-dark(#fcf4f3,#261c1c)}
+.sheet,#yText{isolation:isolate}
+/* highlights are painted behind all the letters, so a highlight never covers the neighbouring akṣara's strokes */
+.ak::before{content:'';position:absolute;inset:0;border-radius:6px;background:var(--hl,transparent);z-index:-1;pointer-events:none}
+.ak.r-good{--hl:light-dark(#f6fbf8,#18201a)}.ak.r-ok{--hl:light-dark(#fcfaf3,#222019)}.ak.r-bad{--hl:light-dark(#fcf4f3,#261c1c)}
 .ak.now{outline:2px solid var(--acc);outline-offset:1px}
-.ak.turn{background:light-dark(#fbf9f2,#211f19)}
+.ak.turn{--hl:light-dark(#fbf9f2,#211f19)}
 .tres{display:grid;gap:8px;margin:0;padding:0;list-style:none}
 .tres li{border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 .tres .ut{font-size:22px;line-height:1.4}
@@ -108,12 +111,11 @@ label.tg{display:inline-flex;gap:6px;align-items:center;min-height:44px;padding:
   #v-practise > .ctl .row{flex-direction:column;align-items:stretch}
 }
 /* a sandhi sound (visarga, anusvāra, anunāsika…) gets the faintest lavender behind the letter — never a dot or underline, which read as svara marks */
-.ak.rj b{background:light-dark(#f4f1f9,#24212b);border-radius:3px;box-shadow:0 0 0 2px light-dark(#f4f1f9,#24212b)}
+.ak.rj b::before{content:'';position:absolute;inset:-2px -1px;border-radius:4px;background:light-dark(#f4f1f9,#24212b);z-index:-1}
 .legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute);margin:-4px 0 8px}
 .legend b{font-weight:400;color:var(--ink)}
 .ak.inr{box-shadow:inset 0 -3px 0 var(--acc)}
-.pause{align-self:flex-start;margin:10px 0 0 -16px;display:inline-flex;gap:4px;font-size:0;color:var(--ink,currentColor)}
-.pause i{display:block;width:4px;height:34px;border-radius:2px;background:currentColor}
+.pause{align-self:flex-start;margin:6px 0 0 -18px;font-size:clamp(24px,3.4vw,32px);line-height:1.3;font-weight:700;color:var(--ink,currentColor);-webkit-text-stroke:.5px currentColor;font-style:normal;font-family:"Noto Sans Devanagari","Nirmala UI","Kohinoor Devanagari",sans-serif}
 /* controls & live */
 .ctl{position:sticky;top:0;z-index:3;background:var(--bg);padding:8px 0;border-bottom:1px solid var(--line)}
 .live{display:grid;grid-template-columns:minmax(0,1fr) 220px;gap:14px;margin-top:14px}
@@ -2251,7 +2253,7 @@ function renderSheet() {
       const cls = (a.viralam ? ' vir' : '') + ((a.rules || []).some(r => r.t !== 'viralam' && r.t !== 'svarabhakti') ? ' rj' : '');
       h += `<button class="ak${cls}" data-k="${k}" data-s="${a.svara}" title="${esc([SVN[a.svara] + (a.pracaya ? ' · pracaya' : ''), a.vm + ' mātrā', ...rt].join(' · '))}"><b>${akH(a.t)}</b><i>${esc(a.iast)}</i><u>${'•'.repeat(a.vm)}</u></button>`; }
     h += '</span>';
-    const last = P.syl[w.i1]; if (last.pauseAfter) h += `<span class="pause" role="img" aria-label="${last.pauseAfter === 2 ? '॥' : '।'}">${last.pauseAfter === 2 ? '<i></i><i></i>' : '<i></i>'}</span>`;
+    const last = P.syl[w.i1]; if (last.pauseAfter) h += `<span class="pause">${last.pauseAfter === 2 ? '॥' : '।'}</span>`;
     out.push(h);
   });
   const sh = $('#sheet'); sh.innerHTML = out.join(''); sh.classList.toggle('noiast', !DB.settings.iast);
