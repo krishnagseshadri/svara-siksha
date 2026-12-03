@@ -81,6 +81,32 @@ label.tg{display:inline-flex;gap:6px;align-items:center;min-height:44px;padding:
 .tres .rp b{font-size:20px}
 .ak.vir b::after{content:'.';color:var(--acc);font-weight:700;margin-left:1px}
 #tip .tp, .tt-i .tp { margin-top: 3px; font-size: .92em } .tprules { padding-left: 1.1em } .tprules li { margin: .35em 0 }
+/* meaning strip: quiet, off by default */
+.meaning{margin:.4em 0 .8em;padding:.5em .8em;border-left:3px solid light-dark(#e3dcef,#3a3446);background:light-dark(#faf9fc,#1c1b20);color:light-dark(#5b566a,#b9b4c6);font-size:.92em;line-height:1.5}
+.meaning ol{margin:.2em 0;padding-left:1.4em} .meaning li{margin:.25em 0} .meaning .by{font-size:.85em;opacity:.75}
+#pMean[aria-pressed=true]{background:light-dark(#efeaf7,#2b2633)}
+/* one set of buttons for how to practise */
+.modes{display:flex;flex-wrap:wrap;gap:.3em;margin:.35em 0 .5em}
+.modes button{font:inherit;font-size:.9em;padding:.32em .75em;border-radius:999px;border:1px solid light-dark(#d8d3e2,#3d3848);background:light-dark(#fff,#1e1d22);color:inherit;cursor:pointer}
+.modes button.on{background:light-dark(#ece6f6,#2f2938);border-color:light-dark(#b9aed1,#5a5070);font-weight:600}
+.modes .gear{margin-left:auto;display:none}
+.dock{display:none}
+.dock .btn:disabled{opacity:.45}
+.swipeToast{position:fixed;left:50%;top:18%;transform:translateX(-50%);padding:.45em 1em;border-radius:10px;background:light-dark(#f3f0f8ee,#26232cee);box-shadow:0 2px 10px #0002;z-index:60;font-size:1.05em}
+/* phone and tablet held upright: the text gets the screen, chanting controls sit in a bar at the bottom, the rest behind ⚙ */
+@media (max-width: 900px) and (orientation: portrait), (max-width: 640px) {
+  .modes .gear{display:inline-block}
+  #v-practise .ctl{display:none} #v-practise.showctl .ctl{display:block}
+  .dock{display:flex;gap:.4em;position:fixed;left:0;right:0;bottom:0;z-index:50;padding:.5em .7em calc(.5em + env(safe-area-inset-bottom));background:light-dark(#fbfaf8,#17161a);box-shadow:0 -2px 8px #0001;border-top:1px solid light-dark(#e4e0ea,#2e2b35);justify-content:center}
+  .dock .btn{flex:1;max-width:9em;font-size:1.05em;padding:.6em .4em}
+  #v-practise{padding-bottom:5em}
+}
+/* tablet held sideways: text on the left, controls in a column on the right */
+@media (min-width: 901px) and (max-width: 1400px) and (orientation: landscape) and (pointer: coarse) {
+  #v-practise{display:grid;grid-template-columns:minmax(0,1fr) 19em;column-gap:1.2em;align-items:start}
+  #v-practise > *{grid-column:1} #v-practise > .ctl{grid-column:2;grid-row:1 / span 30;position:sticky;top:.5em;max-height:96vh;overflow:auto}
+  #v-practise > .ctl .row{flex-direction:column;align-items:stretch}
+}
 /* a sandhi sound (visarga, anusvāra, anunāsika…) gets the faintest lavender behind the letter — never a dot or underline, which read as svara marks */
 .ak.rj b{background:light-dark(#f4f1f9,#24212b);border-radius:3px;box-shadow:0 0 0 2px light-dark(#f4f1f9,#24212b)}
 .legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mute);margin:-4px 0 8px}
@@ -171,13 +197,17 @@ table.yt{border-collapse:collapse;font-size:14px}table.yt td,table.yt th{padding
   <div class="row">
     <select id="pPrap" aria-label="Praśna or prapāṭhaka"></select><select id="pAnu" aria-label="Anuvāka"></select><select id="pDas" aria-label="Dasinī"></select><button class="btn" id="pPrev" aria-label="Previous dasinī">◀</button><button class="btn" id="pNext" aria-label="Next dasinī">▶</button>
     <span id="mastery" class="chip"></span>
-    <button class="btn" id="pAdh" hidden title="Open the meaning and the bhāṣyas for this passage">Adhyayana</button>
+    <button class="btn" id="pAdh" hidden title="Open the meaning and the bhāṣyas for this passage">Adhyayana</button><button class="btn" id="pMean" aria-pressed="false" title="Show the meaning of each sentence, as Sāyaṇa and Bhāskara construe it">Meaning</button>
     <label class="tg"><input type="checkbox" id="optIast" checked> IAST</label>
     <span class="note" id="rangeNote"></span>
   </div>
   <div class="banner" id="pNote" hidden></div>
   <div class="row" id="refRow"></div>
+  <div class="modes" id="modes" role="group" aria-label="How to practise"><button data-m="santhai:1">Santhai 1</button><button data-m="santhai:2">2</button><button data-m="santhai:half">½</button><button data-m="charcha">Charcha</button><button data-m="free">Free read</button><button class="gear" id="bGear" aria-expanded="false" title="More controls">⚙</button></div>
   <div id="sheet" class="sheet dev" aria-label="Chant sheet"></div>
+  <div id="meaning" class="meaning" hidden></div>
+  <div id="dock" class="dock" aria-label="Chanting controls"><button class="btn pri" id="dStart">▶ Start</button><button class="btn" id="dPause" disabled>⏸</button><button class="btn" id="dAgain" disabled>↺</button><button class="btn" id="dStop" disabled>■</button></div>
+  <div id="swipeToast" class="swipeToast" hidden></div>
   <div class="legend"><span><b style="color:var(--lo)">blue</b> anudātta</span><span><b style="color:var(--hi)">orange</b> svarita</span><span><b class="dev" style="color:var(--acc)">.</b> viralam (VedaVMS period)</span><span><b style="background:light-dark(#f4f1f9,#24212b);border-radius:3px;padding:0 3px">faint lavender</b> sandhi sound: visarga → h’ / f’, anusvāra → varga nasal; tap the word for its rules — a missed one is pointed out after you chant</span><span>Tap any word for its rules</span></div>
   <div class="legend" id="mkLegend" hidden><span>Mistakes are marked under the akṣara: <b>↑ ↓</b> take the svara up / down · <b>ː</b> hold longer · <b>˘</b> shorter · <b>▲ ▼</b> more / less force · <b>∿</b> wavering · <b>‖</b> break · <b>≠</b> differs from the teacher · <b>ṁ ँ ् h’ f’ ⁀</b> anusvāra, anunāsika, virāma, sandhi.</span><span>Hover or tap a coloured akṣara to see what went wrong; the full list is below.</span><label class="tg"><input type="checkbox" id="optMinor"> Badge small slips too</label></div>
   <div id="errBlocks" aria-live="polite"></div>
@@ -2172,6 +2202,40 @@ function renderPicker() {
   const nts = []; if (p.note) nts.push(`Note from the book: “${p.note.trim()}”`); if (p.cont) nts.push('This pañcāśat runs on into the next one ([ ] in the book): its last word joins the next pañcāśat in chanting.');
   $('#pNote').hidden = !nts.length; $('#pNote').textContent = nts.join('  ·  ');
   document.title = `${p.title}${SERIAL[p.id] ? " (" + SERIAL[p.id] + ")" : ""} · Svara Śikṣā`;
+  try { renderMeaning(); syncModes(); } catch (e) { }
+}
+// ---------- meaning (only the construal written in Adhyayana, from the authorities; nothing else)
+function renderMeaning() {
+  const on = !!DB.settings.meaning, el = $('#meaning'), it = PASS && ADH.items[PASS.id];
+  $('#pMean').setAttribute('aria-pressed', on); el.hidden = !on; if (!on) return;
+  el.innerHTML = it && it.anvaya && it.anvaya.length ? `<ol>${it.anvaya.map(a => `<li>${esc(a.en)}</li>`).join('')}</ol><div class="by">As Sāyaṇa and Bhaṭṭa Bhāskara construe it · full commentary in Adhyayana</div>`
+    : '<span class="by">Meaning not yet prepared for this daśinī. It is added from Sāyaṇa and Bhāskara as each chapter is done in Adhyayana.</span>';
+}
+$('#pMean').onclick = () => { DB.settings.meaning = !DB.settings.meaning; save(); renderMeaning(); };
+// ---------- the mode buttons and the bottom bar
+function syncModes() {
+  const m = $('#tMode').value, u = $('#tUnit').value, cur = m === 'santhai' ? 'santhai:' + u : m;
+  $$('#modes [data-m]').forEach(b => b.classList.toggle('on', b.dataset.m === (DB.settings.free ? 'free' : cur)));
+}
+$$('#modes [data-m]').forEach(b => b.onclick = () => {
+  const [m, u] = b.dataset.m.split(':'); DB.settings.free = m === 'free';
+  if (m !== 'free') { $('#tMode').value = m; $('#tMode').onchange && $('#tMode').onchange(); if (u) { $('#tUnit').value = u; $('#tUnit').onchange && $('#tUnit').onchange(); } }
+  save(); syncModes();
+});
+$('#bGear').onclick = () => { const v = $('#v-practise'), on = !v.classList.contains('showctl'); v.classList.toggle('showctl', on); $('#bGear').setAttribute('aria-expanded', on); if (on) $('#v-practise .ctl').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+$('#dStart').onclick = () => DB.settings.free ? $('#bFree').click() : $('#bTeach').click();
+$('#dPause').onclick = () => $('#tPause').click(); $('#dAgain').onclick = () => $('#tAgain').click(); $('#dStop').onclick = () => $('#bStop').click();
+setInterval(() => { $('#dPause').disabled = $('#tPause').disabled || $('#tPause').hidden; $('#dPause').textContent = $('#tPause').textContent.startsWith('▶') ? '▶ Go on' : '⏸'; $('#dAgain').disabled = $('#tAgain').hidden; $('#dStop').disabled = $('#bStop').disabled; $('#dStart').disabled = $('#bStop').disabled === false; }, 300);
+// ---------- swipe across the text for the next or previous daśinī (not while chanting or listening)
+{ let x0 = null, y0 = 0, t0 = 0; const sh = $('#sheet');
+  sh.addEventListener('touchstart', e => { if (e.touches.length !== 1) { x0 = null; return; } x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now(); }, { passive: true });
+  sh.addEventListener('touchend', e => {
+    if (x0 === null) return; const t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0; x0 = null;
+    if (Math.abs(dx) < 70 || Math.abs(dx) < 1.8 * Math.abs(dy) || Date.now() - t0 > 800) return;
+    if (!$('#bStop').disabled || listening) return;
+    const b = dx < 0 ? $('#pNext') : $('#pPrev'); if (b.disabled) return; b.click();
+    const tt = $('#swipeToast'); tt.textContent = (dx < 0 ? '▶ ' : '◀ ') + (SERIAL[PASS.id] ? dasLabel(PASS) : PASS.title); tt.hidden = false; clearTimeout(tt._t); tt._t = setTimeout(() => tt.hidden = true, 1100);
+  }, { passive: true });
 }
 $('#pPrap').onchange = e => { const v = e.target.value; go(v === '__mine' ? DB.passages[0].id : BUILTIN.find(b => b.prap === v).id); };
 $('#pAnu').onchange = e => go(BUILTIN.find(b => b.grp === e.target.value).id);
@@ -2743,7 +2807,7 @@ function renderTeachUI() {
   $('#bTeach').disabled = !has || !!run || !!ts;
   $('#tNote').textContent = PASS && PASS.korvai && !has ? 'The korvai lists how each daśinī ends, as taught in avartanam. Recordings rarely have it, so chant it from the marks: ▶ the svara guide, then record yourself.' : !has ? 'Needs a reference recording for this passage (♪ above, or import a whole section in Library).' : m === 'together' ? 'Use headphones, so the microphone hears only you.' : '';
 }
-$('#tMode').onchange = () => { renderTeachUI(); syncStop(); }; $('#tUnit').onchange = renderTeachUI;
+$('#tMode').onchange = () => { renderTeachUI(); syncStop(); try { DB.settings.free = false; syncModes(); } catch (e) { } }; $('#tUnit').onchange = () => { renderTeachUI(); try { DB.settings.free = false; syncModes(); } catch (e) { } };
 // a pause takes effect between turns: the teacher does not start the next part until you resume
 async function pauseGate() { if (!ts || !ts.paused) return; const h = $('#liveHint').textContent; hint('Paused. Review the marks, then press ▶ Resume — or ↺ to hear this part again.'); syncStop();
   while (ts && !ts.cancel && ts.paused) await new Promise(r => setTimeout(r, 100)); }
