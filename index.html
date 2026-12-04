@@ -2868,7 +2868,7 @@ function listenTurn(teacherSec, multi, opt = {}) {
       // what was recorded before you began (the teacher's echo, the room) is left out of the take
       if (trimAt > 0) { let k = trimAt; while (k > 0 && chunks.length > 1 && chunks[0].length <= k) { k -= chunks[0].length; chunks.shift(); } if (k > 0 && chunks.length) chunks[0] = chunks[0].subarray(k); }
       if (ok && started >= 0 && (endBy === 'gap' || spAt >= 0.95)) learnNuc(nuc, nsyl);
-      if (ok && started >= 0 && (endBy === 'gap' || ((endBy === 'quiet' || endBy === 'words') && (spAt >= 0.95 || (!nsyl && saidAt >= 0.95))))) { const r = (lastLoud - started) / Math.max(60, teacherSec * 100); if (r > 0.55 && r < 2) ts.pace = ts.pace ? ts.pace * 0.6 + r * 0.4 : r; }
+      if (ok && started >= 0 && (endBy === 'gap' || ((endBy === 'quiet' || endBy === 'words' || endBy === 'syl') && (spAt >= 0.95 || (!nsyl && saidAt >= 0.95))))) { const r = (lastLoud - started) / Math.max(60, teacherSec * 100); if (r > 0.55 && r < 2) ts.pace = ts.pace ? ts.pace * 0.6 + r * 0.4 : r; }
       res(ok ? { chunks, sr } : null);
     };
     let endBy = '', saidAt = 0, spAt = 0, pz = 0, lastResume = 0; const kIn = opt.kIn || 0;
@@ -2906,6 +2906,9 @@ function listenTurn(teacherSec, multi, opt = {}) {
           // to think for up to 4.5 s. Only if the following fails (far past the time, words still 'missing') does the clock decide.
           prog = T.prog;
           if ((quiet >= qEnd && prog >= 0.9 && said >= 0.85) || (quiet >= 80 && prog >= 0.88 && said >= 0.75)) { endBy = 'words'; saidAt = said; spAt = sp; finish(true); }
+          // the following can fall behind (a reference whose sentences are not where the text puts them, a very different voice):
+          // when every syllable of the turn has been heard and the time agrees, a short pause still ends it, as before the following existed
+          else if (nsyl && allIn && quiet >= qEnd + 10 && sp >= s1 + 0.05 && said >= Math.max(0.75, d)) { endBy = 'syl'; saidAt = said; spAt = sp; finish(true); }
           else if (quiet >= (prog >= 0.85 && said >= 0.75 ? (multi ? 140 : 120) : said >= 1.4 ? 220 : 450)) { endBy = 'gap'; saidAt = said; spAt = sp; finish(true); }
           else if (f - started > (prog >= 0.85 ? maxF : maxF2)) { endBy = 'long'; finish(true); }
           return;
@@ -3825,6 +3828,8 @@ function yListenLine(l, R) {
         if (f - fed >= 5) { T.push(M.slice(fed, f)); fed = f; } prog = T.prog;
         // a short pause ends the line once its last words are reached; while words remain you may stop for up to 4 s
         if ((quiet >= 35 && prog >= 0.9 && said >= 0.85) || (quiet >= 80 && prog >= 0.88 && said >= 0.75)) { how = 'words'; spAt = 1; fin(true); }
+        // if the following falls behind, every syllable heard with the time agreeing still ends the line on a short pause
+        else if (quiet >= 45 && sp >= 0.95 && said >= 0.75) { how = 'syl'; spAt = sp; fin(true); }
         else if (quiet >= (prog >= 0.85 ? 110 : said >= 1.5 ? 200 : 400)) { how = 'gap'; fin(true); }
         else if (said > (prog >= 0.85 ? 2.5 : 3.5) + 5 / exp) fin(true);
         return;
