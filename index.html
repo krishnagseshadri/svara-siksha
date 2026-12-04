@@ -2857,7 +2857,7 @@ function listenTurn(teacherSec, multi, opt = {}) {
     const c = ctx, sr = c.sampleRate, chunks = [], st0 = Core.st(DB.settings.base); let floor = ts.floor;
     // the room's own level moves (a fan, traffic, the device warming up): it is re-measured in the hush before each turn,
     // and near the end of a turn from the quietest moments just heard, so a louder room never hides the end of your chanting
-    const pre = [], recent = [], hush = []; let maxDb = -200;
+    const pre = [], recent = [], hush = [], onWin = []; let maxDb = -200;
     const pace = Math.min(1.5, Math.max(0.6, ts.pace || 1));
     let f = 0, started = -1, loudRun = 0, quiet = 0, preN = 0, done = false, lastLoud = 0, nuc = 0; const cnt = nucCounter(), nsyl = opt.nsyl || 0;
     const maxF = Math.round((teacherSec * pace * 1.8 + 3) * 100), maxF2 = Math.round((teacherSec * pace * 2.6 + 6) * 100), expF = teacherSec * pace * 100;
@@ -2882,19 +2882,22 @@ function listenTurn(teacherSec, multi, opt = {}) {
       live.meters = { db, floor, gap: started < 0 ? 0 : quiet / 100 };
       if (started < 0) {
         if (db < floor + 6) preN++;
-        if (db < floor + 14) { pre.push(db); if (pre.length >= 20) { const m = pre.slice(-60).sort((a, b) => a - b)[Math.floor(Math.min(60, pre.length) / 2)]; floor = Math.max(-75, Math.min(-20, m + 1)); ts.floor = floor; } }
+        if (db < floor + 14 && !(hz > 0)) { pre.push(db); if (pre.length >= 20) { const m = pre.slice(-60).sort((a, b) => a - b)[Math.floor(Math.min(60, pre.length) / 2)]; floor = Math.max(-75, Math.min(-20, m + 1)); ts.floor = floor; } }
         // the room may now be louder than the floor last measured (a fan, another microphone): then nothing ever reads as quiet and your
         // start can never be accepted. The floor follows the quietest moments of the last second, so it cannot stay below the room.
-        hush.push(db); if (hush.length > 100) hush.shift();
+        if (!(hz > 0)) { hush.push(db); if (hush.length > 100) hush.shift(); }
         if (hush.length >= 60 && !(f % 10)) { const hs = hush.slice().sort((a, b) => a - b), q = hs[Math.floor(hs.length * 0.15)], q85 = hs[Math.floor(hs.length * 0.85)]; if (q > floor + 5 && q85 - q < 6) { floor = Math.min(-20, q + 1); ts.floor = floor; preN = Math.max(preN, 10); } }
         // a voice that is still going from the previous turn does not start this one
         if (opt.second && preN < 10) { loudRun = 0; return; }
-        loudRun = db > floor + 10 ? loudRun + 1 : 0; if (loudRun >= 12) started = f - 12;
+        // in a noisy place (a car, traffic) the voice stands only a few dB above the room: there a pitched sound counts, since noise has no pitch
+        const noisy = floor > -40, on = noisy ? hz > 0 && db > floor + 4 : db > floor + 10;
+        // 12 of the last 18 frames (a flickering pitch in noise still counts); in a quiet room this is as before, nearly continuous
+        onWin.push(on ? 1 : 0); if (onWin.length > 18) onWin.shift(); loudRun = onWin.reduce((p, q) => p + q, 0); if (loudRun >= 12 && (noisy || on)) started = f - 18;
       } else {
         // the pauses at the daṇḍas inside a several-sentence turn are counted as the voice resumes after them
         recent.push(db); if (recent.length > 400) recent.shift();
         if (!(f % 25) && recent.length >= 200 && (lastLoud - started) / Math.max(60, expF) >= 0.85) { const p10 = recent.slice().sort((a, b) => a - b)[Math.floor(recent.length * 0.1)]; if (p10 > floor + 5) { floor = Math.min(p10 - 1, ts.floor + 18); } }
-        if (db < floor + 6) quiet++; else { if (quiet >= 25 && f - lastResume >= 80) { pz++; lastResume = f; } quiet = 0; lastLoud = f; } nuc = cnt(db);
+        if (floor > -40 ? !(hz > 0 && db > floor + 3) : db < floor + 6) quiet++; else { if (quiet >= 25 && f - lastResume >= 80) { pz++; lastResume = f; } quiet = 0; lastLoud = f; } nuc = cnt(db);
         const said = (lastLoud - started) / Math.max(60, expF);   // how much of the line you have chanted, at your pace
         // with several sentences in the turn, the pauses at the daṇḍas inside it must not end it
         // sp: share of the syllables heard (from the nuclei), said: share of the time your pace needs
@@ -2935,7 +2938,7 @@ let scoreQ = Promise.resolve(), listening = false;
 // with the teacher, every turn is scored only when the daśinī ends (or while you are paused), so scoring never holds up the next part on a slower device
 const holdScore = () => listening || (ts && !ts.cancel && !ts.paused);
 const notListening = () => new Promise(r => { const k = () => holdScore() ? setTimeout(k, 120) : r(); k(); });
-function scoreTurn(a, b, cap) { const job = scoreQ.then(() => notListening()).then(() => scoreTurnNow(a, b, cap)); scoreQ = job.catch(() => { }); return job; }
+function scoreTurn(a, b, cap) { const g = ts && ts.gate; const job = scoreQ.then(() => g || notListening()).then(() => scoreTurnNow(a, b, cap)); scoreQ = job.catch(() => { }); return job; }
 async function scoreTurnNow(a, b, cap) {
   const n = cap.chunks.reduce((p, q) => p + q.length, 0), all = new Float32Array(n); let o = 0; for (const q of cap.chunks) { all.set(q, o); o += q.length; }
   const ref = cap.ref;
@@ -2954,6 +2957,8 @@ async function startTeach() {
   const mode = $('#tMode').value, [i0, i1] = range || [0, P.syl.length - 1];
   if (mode === 'together') return startTogether(i0, i1);
   ts = { mode, cancel: false, results: [], pending: [], i0, i1, pid: PASS.id, nSyl: P.syl.length, started: Date.now(), pace: DB.settings.pace || 0 };
+  // every turn is scored once the daśinī is over (or you stop): nothing heavy runs while you are chanting
+  ts.gate = new Promise(r => { ts.openGate = r; });
   setBusy(true); syncStop(); drawLoop(); $('#report').innerHTML = ''; $$('#sheet .ak').forEach(x => x.classList.remove('r-good', 'r-ok', 'r-bad'));
   // a moment of quiet to learn the room's noise floor
   hint('Stay quiet for a moment…');
@@ -3000,6 +3005,7 @@ async function endTeach(cancelled) {
   if (t.pace) { DB.settings.pace = t.pace; save(); }
   // the practice is over: free the screen at once, so the next daśinī can start; the remaining scores finish in the background
   ts = null; listening = false; setBusy(false); syncStop(); renderTeachUI(); $('#nowAk').textContent = '—';
+  if (t.openGate) t.openGate();
   const left = t.results.filter(e => !e.done).length;
   const nx = NAV[NAV.indexOf(PASS) + 1], kvNext = nx && nx.korvai && nx.grp === PASS.grp;
   if (left) hint(`Daśinī done. Scoring your ${left} turn${left === 1 ? "" : "s"} now — you can review them here, or go on to ${kvNext ? 'the korvai of this anuvāka (▶ Next)' : 'the next daśinī'}.`);
