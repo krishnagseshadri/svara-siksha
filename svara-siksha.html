@@ -3497,7 +3497,7 @@ $('#bkLoad').onchange = async e => {
 };
 // ---------- practice log across devices: a Google Sheet behind the teacher's Apps Script ----------
 // Each session is sent once (s.syn), then kept here as well. Sessions recorded before anyone signed in belong to the first person who does.
-const LOG_URL = '/*LOGURL*/';
+const LOG_URL = 'https://script.google.com/macros/s/AKfycbwQgBjC8uESrNe0anhv3eE0zcZhLsc8q0ceQWJ_l9AThJOinDR-0TWaop6KZV0XRpqFZg/exec';
 DB.sync ||= {};
 if (!DB.sync.dev) DB.sync.dev = (/iPad|Tablet|Android(?!.*Mobile)/i.test(navigator.userAgent) ? 'tablet' : /Mobi|iPhone|Android/i.test(navigator.userAgent) ? 'phone' : 'computer') + '-' + Math.random().toString(36).slice(2, 6);
 const syUrl = () => (LOG_URL.startsWith('https://') ? LOG_URL : DB.sync.url || '').trim();
