@@ -349,6 +349,14 @@ table.yt{border-collapse:collapse;font-size:14px}table.yt td,table.yt th{padding
       <div class="row"><button class="btn" id="bkShrink">Shrink stored recordings</button><span class="note" id="bkUse"></span></div>
       <div class="hint" id="bkMsg3" aria-live="polite"></div>
     </div>
+    <div class="card" id="syncCard">
+      <h2 style="margin-top:0">Your practice log on every device</h2>
+      <p class="note">Sign in with your name and a PIN you choose. Your practice history (passages, scores and mistakes; never your recordings) is kept in the class's Google Sheet, and appears on any phone, tablet or computer where you sign in with the same name and PIN. Practice works offline as before; the log is sent when there is a connection.</p>
+      <div class="row" id="syUrlRow"><label class="tg">Log address <input id="syUrl" placeholder="https://script.google.com/macros/s/…/exec" style="width:min(340px,70vw)"></label></div>
+      <div class="row" id="syIn"><label class="tg">Name <input id="syName" autocomplete="name" style="width:170px"></label><label class="tg">PIN <input id="syPin" type="password" inputmode="numeric" autocomplete="off" maxlength="12" style="width:90px"></label><button class="btn" id="syGo">Sign in</button></div>
+      <div class="row" id="syOut" hidden><span class="note" id="syWho"></span><button class="btn" id="sySync">Sync now</button><button class="btn" id="syOff">Sign out on this device</button></div>
+      <div class="hint" id="syMsg" aria-live="polite"></div>
+    </div>
     <div class="card">
       <h2 style="margin-top:0">Āvartanam and pārāyaṇam</h2>
       <p><b>Practise</b> is āvartanam: one dasinī or pañcāśat, repeated, with a close score on every akṣara. <b>Pārāyaṇam</b> is continuous recitation of a chapter (any praśna of the Saṁhitā or Brāhmaṇam, an Āraṇyaka praśna, Udaka Śānti or Śānti Japam), whole or from one anuvāka or section to another.</p>
@@ -2146,7 +2154,8 @@ const KVP = Object.entries(KORVAI).map(([grp, text]) => { const last = BUILTIN.f
 KVP.forEach(p => Object.assign(p, DB.meta[p.id] || {}));
 const NAV = (() => { const kv = new Map(KVP.map(k => [k.grp, k])), L = []; BUILTIN.forEach((b, i) => { L.push(b); if (kv.has(b.grp) && (BUILTIN[i + 1] || {}).grp !== b.grp) L.push(kv.get(b.grp)); }); return L; })();
 const ALL = () => NAV.concat(DB.passages);
-const save = () => { DB.meta = {}; NAV.forEach(p => { if (p.hasRef || p.refStart || p.refEnd) DB.meta[p.id] = { hasRef: !!p.hasRef, refStart: p.refStart || 0, refEnd: p.refEnd || 0 }; }); try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { } };
+let syncSoon = () => {};
+const save = () => { DB.meta = {}; NAV.forEach(p => { if (p.hasRef || p.refStart || p.refEnd) DB.meta[p.id] = { hasRef: !!p.hasRef, refStart: p.refStart || 0, refEnd: p.refEnd || 0 }; }); try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { } syncSoon(); };
 function passOptions(sel) {
   const groups = new Map(); BUILTIN.forEach(p => { if (!groups.has(p.grp)) groups.set(p.grp, []); groups.get(p.grp).push(p); });
   let h = DB.passages.length ? `<optgroup label="My texts">${DB.passages.map(p => `<option value="${esc(p.id)}"${p.id === sel ? ' selected' : ''}>${esc(p.title)}</option>`).join('')}</optgroup>` : '';
@@ -3214,7 +3223,12 @@ function addText(title, text, split) {
 $('#aAdd').onclick = () => { const n = addText($('#aTitle').value.trim(), $('#aText').value, $('#aSplit').checked); if (n) { alertMsg(`Added ${n} passage${n > 1 ? 's' : ''}.`); $('#aText').value = ''; renderLib(); } };
 $('#aFile').onchange = async e => { const f = e.target.files[0]; if (!f) return; $('#aText').value = await f.text(); if (!$('#aTitle').value) $('#aTitle').value = f.name.replace(/\.txt$/i, ''); };
 $('#bExport').onclick = () => { const blob = new Blob([JSON.stringify(DB)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `svara-siksha-backup-${new Date().toISOString().slice(0, 10)}.json`; document.body.appendChild(a); a.click(); a.remove(); $('#bkMsg').textContent = 'Backup saved to your downloads.'; };
-$('#bImport').onchange = async e => { try { const d = JSON.parse(await e.target.files[0].text()); if (!d.passages) throw 0; d.passages.forEach(p => p.hasRef = false); DB = Object.assign(defaults(), d); DB.settings = Object.assign(defaults().settings, d.settings); save(); $('#bkMsg').textContent = 'Backup restored. Add reference recordings again.'; loadPassage(); renderLib(); } catch (x) { $('#bkMsg').textContent = 'That file is not a Svara Śikṣā backup.'; } };
+$('#bImport').onchange = async e => { try { const d = JSON.parse(await e.target.files[0].text()); e.target.value = ''; if (!d.passages) throw 0;
+  // keep what is here and add what the backup has: a second device's history is merged, not overwritten
+  const seen = new Set(DB.sessions.map(z => z.ts + '|' + z.pid)); let n = 0;
+  (d.sessions || []).forEach(z => { if (!seen.has(z.ts + '|' + z.pid)) { DB.sessions.push(z); n++; } }); DB.sessions.sort((a, b) => a.ts - b.ts);
+  d.passages.forEach(q => { if (!DB.passages.some(x => x.id === q.id)) DB.passages.push(Object.assign(q, { hasRef: false })); });
+  DB.settings = Object.assign(DB.settings, d.settings || {}); save(); $('#bkMsg').textContent = `Backup merged: ${n} practice sessions added.`; loadPassage(); renderLib(); renderMastery(); } catch (x) { $('#bkMsg').textContent = 'That file is not a Svara Śikṣā backup.'; } };
 
 // ---------- whole-recording import ----------
 let impFileObj = null;
@@ -3481,6 +3495,69 @@ $('#bkLoad').onchange = async e => {
     setTimeout(() => location.reload(), 1200);
   } catch (x) { msg.textContent = 'Could not restore: ' + (x && x.name === 'QuotaExceededError' ? 'this device ran out of storage space for the recordings' : x.message) + '.'; }
 };
+// ---------- practice log across devices: a Google Sheet behind the teacher's Apps Script ----------
+// Each session is sent once (s.syn), then kept here as well. Sessions recorded before anyone signed in belong to the first person who does.
+const LOG_URL = '/*LOGURL*/';
+DB.sync ||= {};
+if (!DB.sync.dev) DB.sync.dev = (/iPad|Tablet|Android(?!.*Mobile)/i.test(navigator.userAgent) ? 'tablet' : /Mobi|iPhone|Android/i.test(navigator.userAgent) ? 'phone' : 'computer') + '-' + Math.random().toString(36).slice(2, 6);
+const syUrl = () => (LOG_URL.startsWith('https://') ? LOG_URL : DB.sync.url || '').trim();
+async function syHash(name, pin) { const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('svara|' + name.trim().replace(/\s+/g, ' ').toLowerCase() + '|' + pin)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join(''); }
+async function syCall(q) {
+  const r = await fetch(syUrl(), { method: 'POST', body: JSON.stringify(Object.assign({ name: DB.sync.name, pin: DB.sync.pin, device: DB.sync.dev }, q)) });
+  const j = await r.json(); if (!j.ok) throw new Error(j.err || 'the log did not answer'); return j;
+}
+let syBusy = false, syTimer = 0;
+async function syRun(quiet) {
+  if (syBusy || !DB.sync.name || !syUrl() || !navigator.onLine) return; syBusy = true;
+  try {
+    const mine = DB.sessions.filter(s => !s.syn && (!s.who || s.who === DB.sync.key));
+    for (let i = 0; i < mine.length; i += 50) {
+      const part = mine.slice(i, i + 50), titles = new Map(ALL().map(p => [p.id, p.title]));
+      const j = await syCall({ op: 'push', sessions: part.map(s => Object.assign({}, s, { title: titles.get(s.pid) || s.pid, syn: undefined, who: undefined })) });
+      const ok = new Set(j.ids); part.forEach(s => { if (ok.has(s.ts + '|' + s.pid)) { s.syn = 1; s.who = DB.sync.key; } });
+    }
+    const p = await syCall({ op: 'pull', after: DB.sync.after || 1 }), seen = new Set(DB.sessions.map(z => z.ts + '|' + z.pid)); let n = 0;
+    p.sessions.forEach(z => { if (!seen.has(z.ts + '|' + z.pid)) { delete z.title; z.syn = 1; z.who = DB.sync.key; DB.sessions.push(z); seen.add(z.ts + '|' + z.pid); n++; } });
+    if (n) DB.sessions.sort((a, b) => a.ts - b.ts);
+    DB.sync.after = p.next; DB.sync.last = Date.now(); syBusy = false; saveQuiet();
+    if (n) renderMastery();
+    syShow(quiet ? '' : `Synced${mine.length ? `: ${mine.length} sent` : ''}${n ? `, ${n} from your other devices` : ''}.`);
+  } catch (e) { syBusy = false; syShow(quiet ? '' : 'Could not reach the log: ' + e.message + '. Your practice is safe here and will be sent later.'); }
+}
+const saveQuiet = () => { const f = syncSoon; syncSoon = () => {}; save(); syncSoon = f; };
+syncSoon = () => { if (!DB.sync.name) return; clearTimeout(syTimer); syTimer = setTimeout(() => syRun(true), 4000); };
+function syShow(msg) {
+  const on = !!DB.sync.name; $('#syIn').hidden = on; $('#syOut').hidden = !on; $('#syUrlRow').hidden = LOG_URL.startsWith('https://');
+  if (on) { const left = DB.sessions.filter(s => !s.syn && (!s.who || s.who === DB.sync.key)).length;
+    $('#syWho').textContent = `Signed in as ${DB.sync.label || DB.sync.name}` + (DB.sync.last ? ` · last synced ${new Date(DB.sync.last).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}` : '') + (left ? ` · ${left} waiting to be sent` : ''); }
+  if (msg != null) $('#syMsg').textContent = msg;
+}
+$('#syUrl').value = DB.sync.url || '';
+$('#syGo').onclick = async () => {
+  const name = $('#syName').value.trim().replace(/\s+/g, ' '), pin = $('#syPin').value.trim();
+  if (!LOG_URL.startsWith('https://')) DB.sync.url = $('#syUrl').value.trim();
+  if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(syUrl())) return syShow('Enter the log address your teacher gave you (it starts with https://script.google.com/).');
+  if (name.length < 2 || pin.length < 4) return syShow('Enter your name and a PIN of at least 4 digits or letters.');
+  syShow('Signing in…');
+  try {
+    const hp = await syHash(name, pin), j = await fetch(syUrl(), { method: 'POST', body: JSON.stringify({ op: 'hello', name, pin: hp, device: DB.sync.dev }) }).then(r => r.json());
+    if (!j.ok) throw new Error(j.err);
+    Object.assign(DB.sync, { name, pin: hp, key: name.toLowerCase(), label: j.name, after: 1 }); $('#syPin').value = ''; saveQuiet();
+    await syRun(true);
+    syShow(j.isNew ? `Welcome, ${j.name}. Remember your PIN: you will need it on your other devices.` : `Welcome back, ${j.name}. Your history from your other devices is here.`);
+  } catch (e) { syShow('Could not sign in: ' + e.message + '.'); }
+};
+$('#sySync').onclick = () => { syShow('Syncing…'); syRun(false); };
+$('#syOff').onclick = async () => {
+  await syRun(true);
+  const left = DB.sessions.filter(s => !s.syn && (!s.who || s.who === DB.sync.key)).length;
+  if (left) return syShow(`${left} sessions have not reached the log yet. Connect to the internet and try again, so nothing is lost.`);
+  // your history is in the Sheet: it leaves this device with you, so the next person starts clean
+  const key = DB.sync.key; DB.sessions = DB.sessions.filter(s => s.who !== key);
+  DB.sync = { dev: DB.sync.dev, url: DB.sync.url }; saveQuiet(); renderMastery(); syShow('Signed out. Your history is safe in the log and will come back when you sign in again.');
+};
+addEventListener('online', () => syRun(true));
+syShow(); if (DB.sync.name) setTimeout(() => syRun(true), 2500);
 // ---------- pārāyaṇam: a whole chapter, line by line, the text moving with you ----------
 let YC = null, Y = null;
 const yRefCache = new Map();
