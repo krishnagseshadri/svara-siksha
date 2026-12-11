@@ -2149,8 +2149,8 @@ let DB;
 try { DB = JSON.parse(localStorage.getItem(KEY)) || defaults(); } catch (e) { DB = defaults(); }
 DB.settings = Object.assign(defaults().settings, DB.settings); DB.meta ||= {}; DB.passages ||= [];
 BUILTIN.forEach(p => { p.builtin = true; Object.assign(p, DB.meta[p.id] || {}); });
-// the korvai — the closing list of each anuvāka — is its own passage after the last daśinī. In Pārāyaṇam it runs on under the last daśinī
-// (no heading of its own). It is not part of BUILTIN, so imports and progress counts never expect it in a recording.
+// the korvai — the closing list of each anuvāka, taught in avartanam though not chanted in pārāyaṇam — is its own passage after the last daśinī.
+// It is not part of BUILTIN, so imports, Pārāyaṇam and progress counts never expect it in a recording.
 const KVP = Object.entries(KORVAI).map(([grp, text]) => { const last = BUILTIN.filter(b => b.grp === grp).pop(); return last && { id: 'kv-' + grp, title: grp + ' · korvai', grp, prap: last.prap, kind: last.kind, text, builtin: true, korvai: true }; }).filter(Boolean);
 KVP.forEach(p => Object.assign(p, DB.meta[p.id] || {}));
 const NAV = (() => { const kv = new Map(KVP.map(k => [k.grp, k])), L = []; BUILTIN.forEach((b, i) => { L.push(b); if (kv.has(b.grp) && (BUILTIN[i + 1] || {}).grp !== b.grp) L.push(kv.get(b.grp)); }); return L; })();
@@ -3579,7 +3579,7 @@ function yChaps() { return [...new Set(BUILTIN.map(b => b.prap))]; }
 function yGroups(prap) { return [...new Set(BUILTIN.filter(b => b.prap === prap).map(b => b.grp))]; }
 function yBuild(prap, gFrom, gTo) {
   const G = yGroups(prap), a = Math.max(0, G.indexOf(gFrom)), b = Math.max(a, G.indexOf(gTo) < 0 ? G.length - 1 : G.indexOf(gTo)), keep = new Set(G.slice(a, b + 1));
-  const list = NAV.filter(x => x.prap === prap && keep.has(x.grp)), parses = list.map(x => Core.parse(x.text)), lines = [];
+  const list = BUILTIN.filter(x => x.prap === prap && keep.has(x.grp)), parses = list.map(x => Core.parse(x.text)), lines = [];
   let g = 0;
   list.forEach((x, pi) => {
     const S = parses[pi].syl; let i0 = 0;
@@ -3595,7 +3595,7 @@ function yRender() {
   const C = YC, out = []; let li = 0;
   C.list.forEach((x, pi) => {
     const P = C.parses[pi];
-    out.push(x.korvai ? `<div class="ykv" data-pi="${pi}">korvai</div>` : `<div class="yh" data-pi="${pi}">${esc(COMP(x.kind) ? x.title : x.title)}${x.hasRef ? ' <span class="note">♪</span>' : ''}</div>`);
+    out.push(`<div class="yh" data-pi="${pi}">${esc(COMP(x.kind) ? x.title : x.title)}${x.hasRef ? ' <span class="note">♪</span>' : ''}</div>`);
     while (li < C.lines.length && C.lines[li].pi === pi) {
       const L = C.lines[li]; let h = `<div class="yl" data-l="${li}">`;
       for (let k = L.i0; k <= L.i1; k++) {
@@ -3627,10 +3627,10 @@ function yRenderPick() {
   $('#yFrom').innerHTML = opts(f); $('#yTo').innerHTML = opts(t); $('#yFrom').dataset.p = $('#yTo').dataset.p = $('#yChap').value;
   const mode = $('#yMode').value; $('#yFirstL').hidden = mode !== 'charcha';
   if (!YC || YC.prap !== $('#yChap').value || YC.gFrom !== $('#yFrom').value || YC.gTo !== $('#yTo').value) { YC = yBuild($('#yChap').value, $('#yFrom').value, $('#yTo').value); yRender(); }
-  const nP = YC.list.filter(x => !x.korvai).length, nRef = YC.list.filter(x => x.hasRef && !x.korvai).length, mins = Math.round(YC.lines.reduce((p, q) => p + q.units, 0) * (DB.settings.parSpu || 0.3) / 60);
+  const nRef = YC.list.filter(x => x.hasRef).length, mins = Math.round(YC.lines.reduce((p, q) => p + q.units, 0) * (DB.settings.parSpu || 0.3) / 60);
   const resume = bm.prap === YC.prap && bm.from === YC.gFrom && bm.to === YC.gTo && bm.line > 0 && bm.line < YC.lines.length;
   $('#yResume').hidden = !resume || !!Y; if (resume) $('#yResume').textContent = `▶ Resume at line ${bm.line + 1}`;
-  $('#yInfo').textContent = `${nP} passages · ${YC.lines.length} lines · about ${Math.max(1, mins)} min at your pace · ${nRef ? `${nRef} of ${nP} have the teacher’s recording` : 'no teacher recording yet (import one in Library to chant with the teacher or do charcha)'}.`;
+  $('#yInfo').textContent = `${YC.list.length} passages · ${YC.lines.length} lines · about ${Math.max(1, mins)} min at your pace · ${nRef ? `${nRef} of ${YC.list.length} have the teacher’s recording` : 'no teacher recording yet (import one in Library to chant with the teacher or do charcha)'}.`;
   $('#yStart').disabled = !!Y;
 }
 ['#yChap', '#yFrom', '#yTo', '#yMode'].forEach(s => $(s).onchange = () => { if (s === '#yFrom' && yGroups($('#yChap').value).indexOf($('#yTo').value) < yGroups($('#yChap').value).indexOf($('#yFrom').value)) $('#yTo').value = $('#yFrom').value; if (s === '#yTo' && yGroups($('#yChap').value).indexOf($('#yTo').value) < yGroups($('#yChap').value).indexOf($('#yFrom').value)) $('#yFrom').value = $('#yTo').value; if (s === '#yChap') { $('#yFrom').dataset.p = ''; $('#yTo').dataset.p = ''; } yRenderPick(); });
