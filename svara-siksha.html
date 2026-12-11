@@ -46,7 +46,6 @@ label.tg{display:inline-flex;gap:6px;align-items:center;min-height:44px;padding:
 .note{color:var(--mute);font-size:14px}
 .banner{padding:12px 14px;border-radius:10px;background:light-dark(#fcfaf7,#1f1b18);border:1px solid var(--line);border-left:3px solid var(--acc);margin:0 0 14px}
 /* chant sheet */
-.kvbox{margin:-4px 0 12px}.kvh{display:flex;align-items:center;gap:10px;font:600 14px Hind,sans-serif;color:var(--mute);margin:0 2px 4px}.kvh .btn{padding:4px 10px;font-size:13px}.kvsheet{margin:0;background:#f7f4fb}.kvsheet .ak{cursor:default}
 .sheet{border:1px solid var(--line);border-radius:14px;padding:16px 12px;line-height:1;display:flex;flex-wrap:wrap;gap:14px 26px;margin:12px 0}
 .w{display:inline-flex;gap:0;border-radius:8px;padding:2px}
 .w.sel{background:light-dark(#fbf7f4,#221d1b)}
@@ -212,7 +211,6 @@ table.yt{border-collapse:collapse;font-size:14px}table.yt td,table.yt th{padding
   <div class="row" id="refRow"></div>
   <div class="modes" id="modes" role="group" aria-label="How to practise"><button data-m="santhai:1">Santhai 1</button><button data-m="santhai:2">2</button><button data-m="santhai:half">½</button><button data-m="charcha">Charcha</button><button data-m="free">Free read</button><button class="gear" id="bGear" aria-expanded="false" title="More controls">⚙</button></div>
   <div id="sheet" class="sheet dev" aria-label="Chant sheet"></div>
-  <div id="kvBox" class="kvbox" hidden><div class="kvh"><span>Korvai</span><button class="btn" id="kvGuide">▶ Guide</button></div><div id="kvSheet" class="sheet dev kvsheet" aria-label="Korvai"></div></div>
   <div id="meaning" class="meaning" hidden></div>
   <div id="dock" class="dock" aria-label="Chanting controls"><button class="btn pri" id="dStart">▶ Start</button><button class="btn" id="dPause" disabled>⏸</button><button class="btn" id="dAgain" disabled>↺</button><button class="btn" id="dStop" disabled>■</button></div>
   <div id="swipeToast" class="swipeToast" hidden></div>
@@ -2151,12 +2149,11 @@ let DB;
 try { DB = JSON.parse(localStorage.getItem(KEY)) || defaults(); } catch (e) { DB = defaults(); }
 DB.settings = Object.assign(defaults().settings, DB.settings); DB.meta ||= {}; DB.passages ||= [];
 BUILTIN.forEach(p => { p.builtin = true; Object.assign(p, DB.meta[p.id] || {}); });
-// the korvai — the closing list of each anuvāka, taught in avartanam though not chanted in pārāyaṇam — is shown under the last daśinī of the
-// anuvāka in Practise (no page of its own), with its own svara guide. It is not part of BUILTIN, so imports, Pārāyaṇam and progress never expect it.
+// the korvai — the closing list of each anuvāka, taught in avartanam though not chanted in pārāyaṇam — is its own passage after the last daśinī.
+// It is not part of BUILTIN, so imports, Pārāyaṇam and progress counts never expect it in a recording.
 const KVP = Object.entries(KORVAI).map(([grp, text]) => { const last = BUILTIN.filter(b => b.grp === grp).pop(); return last && { id: 'kv-' + grp, title: grp + ' · korvai', grp, prap: last.prap, kind: last.kind, text, builtin: true, korvai: true }; }).filter(Boolean);
 KVP.forEach(p => Object.assign(p, DB.meta[p.id] || {}));
-const NAV = BUILTIN.slice();
-const kvFor = p => p && p.builtin && !p.korvai && KORVAI[p.grp] && (BUILTIN[BUILTIN.indexOf(p) + 1] || {}).grp !== p.grp ? KVP.find(k => k.grp === p.grp) : null;
+const NAV = (() => { const kv = new Map(KVP.map(k => [k.grp, k])), L = []; BUILTIN.forEach((b, i) => { L.push(b); if (kv.has(b.grp) && (BUILTIN[i + 1] || {}).grp !== b.grp) L.push(kv.get(b.grp)); }); return L; })();
 const ALL = () => NAV.concat(DB.passages);
 let syncSoon = () => {};
 const save = () => { DB.meta = {}; NAV.forEach(p => { if (p.hasRef || p.refStart || p.refEnd) DB.meta[p.id] = { hasRef: !!p.hasRef, refStart: p.refStart || 0, refEnd: p.refEnd || 0 }; }); try { localStorage.setItem(KEY, JSON.stringify(DB)); } catch (e) { } syncSoon(); };
@@ -2189,7 +2186,7 @@ $$('nav button').forEach(b => b.onclick = () => show(b.dataset.v));
 function show(v) { $$('nav button').forEach(b => b.setAttribute('aria-selected', b.dataset.v === v)); $$('main>section').forEach(s => s.hidden = s.id !== 'v-' + v); if (v === 'parayana') { yRenderPick(); yShowRate(); if (DB.par && DB.par.prap === YC.prap && !Y) yCur(DB.par.line, true); } if (v === 'adhyayana') { if (ADH.items[PASS.id]) adhId = PASS.id; renderAdh(); } if (v === 'progress') renderProgress(); if (v === 'library') renderLib(); if (v === 'setup') { renderSetup(); showUse(); } }
 
 // ---------- passage + sheet ----------
-function curPass() { if (/^kv-/.test(DB.cur || '')) { const g = DB.cur.slice(3), l = BUILTIN.filter(b => b.grp === g).pop(); if (l) DB.cur = l.id; } return ALL().find(p => p.id === DB.cur) || BUILTIN[0]; }
+function curPass() { return ALL().find(p => p.id === DB.cur) || BUILTIN[0]; }
 function loadPassage() {
   PASS = curPass(); if (!PASS) return; DB.cur = PASS.id; P = Core.parse(PASS.text); range = null; report = null; selWord = null; colourBy = 'marks';
   renderPicker(); renderRefRow(); renderTeachUI();
@@ -2272,24 +2269,8 @@ function renderSheet() {
     out.push(h);
   });
   const sh = $('#sheet'); sh.innerHTML = out.join(''); sh.classList.toggle('noiast', !DB.settings.iast);
-  paintSheet(); renderKv();
+  paintSheet();
 }
-// the korvai under the last daśinī of an anuvāka: the text with its marks, and a svara guide to chant along with
-let KP = null;
-function renderKv() {
-  const kv = kvFor(PASS); $('#kvBox').hidden = !kv; KP = kv ? Core.parse(kv.text) : null; if (!KP) { $('#kvSheet').innerHTML = ''; return; }
-  $('#kvSheet').innerHTML = KP.words.map(w => { let h = '<span class="w">'; for (let k = w.i0; k <= w.i1; k++) { const a = KP.syl[k]; h += `<span class="ak${a.viralam ? ' vir' : ''}" data-k="${k}" data-s="${a.svara}"><b>${akH(a.t)}</b><i>${esc(a.iast)}</i><u>${'•'.repeat(a.vm)}</u></span>`; }
-    const l = KP.syl[w.i1]; if (l.pauseAfter) h += `<span class="pause"><b>${l.pauseAfter === 2 ? '॥' : '।'}</b></span>`; return h + '</span>'; }).join('');
-  $('#kvSheet').classList.toggle('noiast', !DB.settings.iast);
-}
-$('#kvGuide').onclick = () => {
-  if (!KP) return; stopPlay(); const c = AC(), t0 = c.currentTime + 0.1, s = sched(0, KP.syl.length - 1, t0, null, KP), id = Math.random();
-  playing = { id, stop: s.stop }; syncStop(); let last = -1; const items = s.S.items;
-  const step = () => { const done = !playing || playing.id !== id, t = c.currentTime - t0, it = done ? null : items.find(x => t >= x.t0 && t < x.t1), cur = it ? it.k : -1;
-    if (cur !== last) { $$('#kvSheet .ak.now').forEach(x => x.classList.remove('now')); if (cur >= 0) $(`#kvSheet .ak[data-k="${cur}"]`)?.classList.add('now'); last = cur; }
-    if (done) return; if (t > items[items.length - 1].t1 + 0.2) { stopPlay(); $$('#kvSheet .ak.now').forEach(x => x.classList.remove('now')); return; } requestAnimationFrame(step); };
-  requestAnimationFrame(step);
-};
 // ---------- mistakes marked on the text, with a tip on hover or tap ----------
 const MKS = { L_high: '↓', L_deep: '↑', H_low: '↑', M_high: '↓', M_low: '↑', unvoiced: '?', wobble: '∿', short_long: 'ː', short: 'ː', long_short: '˘', long: '˘', weak: '▲', loud: '▼', nas_missing: 'ṁ', gum_short: 'ꣳ', anun_missing: 'ँ', vir_missing: '्', extra_vowel: '्', jihva_missing: 'h’', upadh_missing: 'f’', viralam_merged: '·', junction_break: '⁀', gem_short: 'ː', break: '‖', diff: '≠' };
 const MKG = { svara: 'Svara', matra: 'Mātrā', balam: 'Balam', sama: 'Sāma', santana: 'Santāna', varna: 'Varṇa', anusvara: 'Anusvāra', anunasika: 'Anunāsika', virama: 'Virāma', sandhi: 'Sandhi' };
@@ -2528,8 +2509,8 @@ tempoEl.oninput = () => { DB.settings.spu = +tempoEl.value; $('#tempoV').textCon
 let playing = null;
 function stopPlay() { if (playing) { try { playing.stop(); } catch (e) { } playing = null; } $$('#sheet .ak.now').forEach(x => x.classList.remove('now')); syncStop(); }
 function syncStop() { $('#bStop').disabled = !(playing || run || ts); const on = !!(ts && ts.mode !== 'together'); $('#tPause').hidden = $('#tMode').value === 'together'; $('#tPause').disabled = !on; $('#tAgain').hidden = !(on && ts.paused); $('#tPause').textContent = on && ts.paused ? '▶ Resume' : '⏸ Pause'; }
-function sched(i0, i1, t0, gainOut, PP) {
-  const Q = PP || P, c = AC(), S = Core.schedule(Q, i0, i1, DB.settings.spu), { base, Lst, Hst } = DB.settings;
+function sched(i0, i1, t0, gainOut) {
+  const c = AC(), S = Core.schedule(P, i0, i1, DB.settings.spu), { base, Lst, Hst } = DB.settings;
   const o = c.createOscillator(), o2 = c.createOscillator(), lp = c.createBiquadFilter(), g = c.createGain();
   o.type = 'sawtooth'; o2.type = 'sine'; lp.type = 'lowpass'; lp.frequency.value = 1400;
   const og = c.createGain(); og.gain.value = 0.25; o.connect(og).connect(lp); o2.connect(lp); lp.connect(g).connect(gainOut || c.destination);
@@ -2542,7 +2523,7 @@ function sched(i0, i1, t0, gainOut, PP) {
     else[o, o2].forEach(x => { x.frequency.setValueAtTime(x.frequency.value, a); x.frequency.linearRampToValueAtTime(f, a + 0.03); });
     if (Math.abs(a - prevEnd) > 0.01) g.gain.setValueAtTime(0, a);
     g.gain.linearRampToValueAtTime(0.18, a + 0.03); g.gain.setValueAtTime(0.18, b - 0.035); g.gain.linearRampToValueAtTime(0.09, b);
-    if (Q.syl[it.k].pauseAfter) g.gain.linearRampToValueAtTime(0, b + 0.05);
+    if (P.syl[it.k].pauseAfter) g.gain.linearRampToValueAtTime(0, b + 0.05);
     prevEnd = b;
   }
   g.gain.linearRampToValueAtTime(0, t0 + S.total + 0.08);
@@ -3027,8 +3008,8 @@ async function endTeach(cancelled) {
   ts = null; listening = false; setBusy(false); syncStop(); renderTeachUI(); $('#nowAk').textContent = '—';
   if (t.openGate) t.openGate();
   const left = t.results.filter(e => !e.done).length;
-  const kvNext = !!kvFor(PASS);
-  if (left) hint(`Daśinī done. Scoring your ${left} turn${left === 1 ? "" : "s"} now — you can review them here, or go on to ${kvNext ? 'the korvai below (▶ Guide)' : 'the next daśinī'}.`);
+  const nx = NAV[NAV.indexOf(PASS) + 1], kvNext = nx && nx.korvai && nx.grp === PASS.grp;
+  if (left) hint(`Daśinī done. Scoring your ${left} turn${left === 1 ? "" : "s"} now — you can review them here, or go on to ${kvNext ? 'the korvai of this anuvāka (▶ Next)' : 'the next daśinī'}.`);
   await Promise.allSettled(t.pending);
   const here = PASS.id === t.pid && !ts;
   const done = t.results.filter(e => e.R);
