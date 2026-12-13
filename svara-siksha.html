@@ -3884,7 +3884,8 @@ function yListenLine(l, R) {
     const fn = (f, hz, db) => {
       const fl = Y.floor; $('#yMeter>span').style.width = Math.max(0, Math.min(100, (db - fl) * 3)) + '%';
       if (!ch) { loud = db > fl + (L.soft ? 5 : 10) ? loud + 1 : 0; if (loud >= 8) { ch = { f0: Math.max(0, f - 28) }; lastLoud = f; } return; }
-      if (db >= fl + (L.soft ? 3 : 6)) {   // a softly chanted line (the Gāyatrī in TA 1.11) is still the voice quiet = 0; lastLoud = f; } else quiet++; nuc = cnt(db);
+      // a softly chanted line (the Gāyatrī in TA 1.11) is still the voice
+      if (db >= fl + (L.soft ? 3 : 6)) { quiet = 0; lastLoud = f; } else quiet++; nuc = cnt(db);
       const said = (lastLoud - ch.f0 - 20) / 100 / exp, sp = nuc / (nsyl * nucRate()); spNow = sp;
       if (T) {
         if (!fed) fed = Math.max(0, ch.f0 - 10);
