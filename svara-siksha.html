@@ -79,6 +79,7 @@ label.tg{display:inline-flex;gap:6px;align-items:center;min-height:44px;padding:
 .sheet,#yText{isolation:isolate}
 /* highlights are painted behind all the letters, so a highlight never covers the neighbouring akṣara's strokes */
 .ak::before{content:'';position:absolute;inset:0;border-radius:6px;background:var(--hl,transparent);z-index:-1;pointer-events:none}
+.ak.soft>b{opacity:.62;font-style:italic}
 .ak.r-good{--hl:light-dark(#f6fbf8,#18201a)}.ak.r-ok{--hl:light-dark(#fcfaf3,#222019)}.ak.r-bad{--hl:light-dark(#fcf4f3,#261c1c)}
 .ak.now{outline:2px solid var(--acc);outline-offset:1px}
 .ak.turn{--hl:light-dark(#fbf9f2,#211f19)}
@@ -427,15 +428,21 @@ const Core = (() => {
   const UUSHMAN = new Set('शषसहर'.split(''));
 
   // Split one passage into lines (by ॥) and aksharas.
+  // lines the sampradāya chants softly, under the breath (the Gāyatrī inside TA 1.11): not judged, and a low voice there is still the voice
+  // each: the soft words, found only with their surrounding words (so the same pādas elsewhere, chanted aloud, are untouched)
+  const SOFT = [['वि॒चा॒कश॑च्च॒न्द्रमा॒ नक्ष॑त्रमेति ॥ ', 'तथ् स॑वि॒तुर् वरे᳚ण्यं । भर्गो॑ दे॒वस्य॑ धीमहि'], ['', 'धियो॒ यो नः॑ प्रचो॒दया᳚त्', ' ॥ तथ्स॑वि॒तुर् वृ॑णीमहे']];
   function parse(text) {
     let s = (text || '').normalize('NFC').replace(/[‌‍]/g, '');
+    const softR = []; for (const [pre, mid, post = ''] of SOFT) { const q = (pre + mid + post).normalize('NFC'), m = mid.normalize('NFC'), o = pre.normalize('NFC').length; let j = s.indexOf(q); while (j >= 0) { softR.push([j + o, j + o + m.length]); j = s.indexOf(q, j + 1); } }
+    const isSoft = i => softR.some(([a, b]) => i >= a && i < b);
     const syl = [];   // flat list of aksharas
     let cur = null, pendingOnset = [], pendingOnsetText = '', wordIdx = 0, lastWasSpace = true;
     const words = []; // {i0,i1}
-    const push = a => { a.word = wordIdx; syl.push(a); cur = a; lastWasSpace = false; };
+    let ci = 0;
+    const push = a => { a.word = wordIdx; if (softR.length && isSoft(ci)) a.soft = true; syl.push(a); cur = a; lastWasSpace = false; };
     const closeWord = () => { if (cur && !cur.wordEnd) { cur.wordEnd = true; wordIdx++; } };
     for (let i = 0; i < s.length;) {
-      const c = s[i];
+      const c = s[i]; ci = i;
       if (/\s/.test(c)) { if (pendingOnset.length && cur) { cur.coda.push(...pendingOnset); cur.t += pendingOnsetText; pendingOnset = []; pendingOnsetText = ''; } closeWord(); lastWasSpace = true; i++; continue; }
       if (c === '।' || c === '॥' || c === '|') {
         if (pendingOnset.length && cur) { cur.coda.push(...pendingOnset); cur.t += pendingOnsetText; pendingOnset = []; pendingOnsetText = ''; }
@@ -803,6 +810,8 @@ const Core = (() => {
         else if (!swap && r.matra === 0) r.matra = 0.6; }
     }
     if (opt.spec) samhitaChecks(F, P, A.seg, res, opt.spec, k_, tpu, opt.refNas);
+    // softly chanted lines are not judged: no aṅga, no marks
+    res.forEach((r, k) => { if (S[k].soft) { for (const g of ['varna', 'svara', 'matra', 'balam', 'sama', 'santana', 'anusvara', 'anunasika', 'virama', 'sandhi']) if (g in r) r[g] = null; r.issues = []; r.soft = true; } });
     const ANG = ['varna', 'svara', 'matra', 'balam', 'sama', 'santana', 'anusvara', 'anunasika', 'virama', 'sandhi'];
     const sc = {};
     for (const g of ANG) { const v = res.map(r => r[g]).filter(x => x != null); sc[g] = v.length ? Math.round(100 * v.reduce((p, q) => p + q, 0) / v.length) : null; }
@@ -1311,15 +1320,21 @@ const Core = (() => {
   const UUSHMAN = new Set('शषसहर'.split(''));
 
   // Split one passage into lines (by ॥) and aksharas.
+  // lines the sampradāya chants softly, under the breath (the Gāyatrī inside TA 1.11): not judged, and a low voice there is still the voice
+  // each: the soft words, found only with their surrounding words (so the same pādas elsewhere, chanted aloud, are untouched)
+  const SOFT = [['वि॒चा॒कश॑च्च॒न्द्रमा॒ नक्ष॑त्रमेति ॥ ', 'तथ् स॑वि॒तुर् वरे᳚ण्यं । भर्गो॑ दे॒वस्य॑ धीमहि'], ['', 'धियो॒ यो नः॑ प्रचो॒दया᳚त्', ' ॥ तथ्स॑वि॒तुर् वृ॑णीमहे']];
   function parse(text) {
     let s = (text || '').normalize('NFC').replace(/[‌‍]/g, '');
+    const softR = []; for (const [pre, mid, post = ''] of SOFT) { const q = (pre + mid + post).normalize('NFC'), m = mid.normalize('NFC'), o = pre.normalize('NFC').length; let j = s.indexOf(q); while (j >= 0) { softR.push([j + o, j + o + m.length]); j = s.indexOf(q, j + 1); } }
+    const isSoft = i => softR.some(([a, b]) => i >= a && i < b);
     const syl = [];   // flat list of aksharas
     let cur = null, pendingOnset = [], pendingOnsetText = '', wordIdx = 0, lastWasSpace = true;
     const words = []; // {i0,i1}
-    const push = a => { a.word = wordIdx; syl.push(a); cur = a; lastWasSpace = false; };
+    let ci = 0;
+    const push = a => { a.word = wordIdx; if (softR.length && isSoft(ci)) a.soft = true; syl.push(a); cur = a; lastWasSpace = false; };
     const closeWord = () => { if (cur && !cur.wordEnd) { cur.wordEnd = true; wordIdx++; } };
     for (let i = 0; i < s.length;) {
-      const c = s[i];
+      const c = s[i]; ci = i;
       if (/\s/.test(c)) { if (pendingOnset.length && cur) { cur.coda.push(...pendingOnset); cur.t += pendingOnsetText; pendingOnset = []; pendingOnsetText = ''; } closeWord(); lastWasSpace = true; i++; continue; }
       if (c === '।' || c === '॥' || c === '|') {
         if (pendingOnset.length && cur) { cur.coda.push(...pendingOnset); cur.t += pendingOnsetText; pendingOnset = []; pendingOnsetText = ''; }
@@ -1687,6 +1702,8 @@ const Core = (() => {
         else if (!swap && r.matra === 0) r.matra = 0.6; }
     }
     if (opt.spec) samhitaChecks(F, P, A.seg, res, opt.spec, k_, tpu, opt.refNas);
+    // softly chanted lines are not judged: no aṅga, no marks
+    res.forEach((r, k) => { if (S[k].soft) { for (const g of ['varna', 'svara', 'matra', 'balam', 'sama', 'santana', 'anusvara', 'anunasika', 'virama', 'sandhi']) if (g in r) r[g] = null; r.issues = []; r.soft = true; } });
     const ANG = ['varna', 'svara', 'matra', 'balam', 'sama', 'santana', 'anusvara', 'anunasika', 'virama', 'sandhi'];
     const sc = {};
     for (const g of ANG) { const v = res.map(r => r[g]).filter(x => x != null); sc[g] = v.length ? Math.round(100 * v.reduce((p, q) => p + q, 0) / v.length) : null; }
@@ -2290,8 +2307,8 @@ function renderSheet() {
   P.words.forEach((w, wi) => {
     let h = `<span class="w${selWord === wi ? ' sel' : ''}" data-w="${wi}">`;
     for (let k = w.i0; k <= w.i1; k++) { const a = P.syl[k]; const rt = (a.rules || []).map(r => ({ jihva: `ः → h’ (jihvāmūlīya) before ${r.n}`, upadh: `ः → f’ (upadhmānīya) before ${r.n}`, anus_varga: `ं → ${r.nas} before ${r.n}`, viralam: `viralam: close ${r.c} before ${r.n}`, svarabhakti: `viralam: र् sounded clearly before ${r.n}` }[r.t])).filter(Boolean);
-      const cls = (a.viralam ? ' vir' : '') + ((a.rules || []).some(r => r.t !== 'viralam' && r.t !== 'svarabhakti') ? ' rj' : '');
-      h += `<button class="ak${cls}" data-k="${k}" data-s="${a.svara}" title="${esc([SVN[a.svara] + (a.pracaya ? ' · pracaya' : ''), a.vm + ' mātrā', ...rt].join(' · '))}"><b>${akH(a.t)}</b><i>${esc(a.iast)}</i><u>${'•'.repeat(a.vm)}</u></button>`; }
+      const cls = (a.viralam ? ' vir' : '') + ((a.rules || []).some(r => r.t !== 'viralam' && r.t !== 'svarabhakti') ? ' rj' : '') + (a.soft ? ' soft' : '');
+      h += `<button class="ak${cls}" data-k="${k}" data-s="${a.svara}" title="${esc([SVN[a.svara] + (a.pracaya ? ' · pracaya' : ''), a.vm + ' mātrā', ...rt, ...(a.soft ? ['chanted softly — not scored'] : [])].join(' · '))}"><b>${akH(a.t)}</b><i>${esc(a.iast)}</i><u>${'•'.repeat(a.vm)}</u></button>`; }
     const last = P.syl[w.i1]; if (last.pauseAfter) h += `<span class="pause"><b>${last.pauseAfter === 2 ? '॥' : '।'}</b></span>`;
     h += '</span>';
     out.push(h);
@@ -2919,14 +2936,14 @@ function listenTurn(teacherSec, multi, opt = {}) {
         // a voice that is still going from the previous turn does not start this one
         if (opt.second && preN < 10) { loudRun = 0; return; }
         // in a noisy place (a car, traffic) the voice stands only a few dB above the room: there a pitched sound counts, since noise has no pitch
-        const noisy = floor > -40, on = noisy ? hz > 0 && db > floor + 4 : db > floor + 10;
+        const noisy = floor > -40, on = noisy ? hz > 0 && db > floor + 4 : db > floor + (opt.soft ? 5 : 10);   // a softly chanted line starts lower
         // 12 of the last 18 frames (a flickering pitch in noise still counts); in a quiet room this is as before, nearly continuous
         onWin.push(on ? 1 : 0); if (onWin.length > 18) onWin.shift(); loudRun = onWin.reduce((p, q) => p + q, 0); if (loudRun >= 12 && (noisy || on)) started = f - 18;
       } else {
         // the pauses at the daṇḍas inside a several-sentence turn are counted as the voice resumes after them
         recent.push(db); if (recent.length > 400) recent.shift();
         if (!(f % 25) && recent.length >= 200 && (lastLoud - started) / Math.max(60, expF) >= 0.85) { const p10 = recent.slice().sort((a, b) => a - b)[Math.floor(recent.length * 0.1)]; if (p10 > floor + 5) { floor = Math.min(p10 - 1, ts.floor + 18); } }
-        if (floor > -40 ? !(hz > 0 && db > floor + 3) : db < floor + 6) quiet++; else { if (quiet >= 25 && f - lastResume >= 80) { pz++; lastResume = f; } quiet = 0; lastLoud = f; } nuc = cnt(db);
+        if (floor > -40 ? !(hz > 0 && db > floor + 3) : db < floor + (opt.soft ? 3 : 6)) quiet++; else { if (quiet >= 25 && f - lastResume >= 80) { pz++; lastResume = f; } quiet = 0; lastLoud = f; } nuc = cnt(db);
         const said = (lastLoud - started) / Math.max(60, expF);   // how much of the line you have chanted, at your pace
         // with several sentences in the turn, the pauses at the daṇḍas inside it must not end it
         // sp: share of the syllables heard (from the nuclei), said: share of the time your pace needs
@@ -2995,7 +3012,7 @@ async function startTeach() {
   const turn = async (a, b, label, repeat) => {
     markTurn(a, b); cue(); hint(label); $('#nowAk').textContent = 'You';
     let multi = false; for (let k = a; k < b; k++) if (P.syl[k].pauseAfter) multi = true;
-    const cap = await listenTurn((refSeg[b][1] / 100 - refSeg[a][0] / 100) / refRate(), multi, { repeat, second: repeat === false, nsyl: b - a + 1, track: { rx: refBuf._x.subarray(refSeg[a][0] * Core.HOP, refSeg[b][1] * Core.HOP + 800), n: refSeg[b][1] - refSeg[a][0] }, kIn: (() => { let k = 0; for (let j = a; j < b; j++) if (P.syl[j].pauseAfter) k++; return k; })() });
+    const cap = await listenTurn((refSeg[b][1] / 100 - refSeg[a][0] / 100) / refRate(), multi, { repeat, second: repeat === false, nsyl: b - a + 1, soft: P.syl.slice(a, b + 1).some(x => x.soft), track: { rx: refBuf._x.subarray(refSeg[a][0] * Core.HOP, refSeg[b][1] * Core.HOP + 800), n: refSeg[b][1] - refSeg[a][0] }, kIn: (() => { let k = 0; for (let j = a; j < b; j++) if (P.syl[j].pauseAfter) k++; return k; })() });
     markTurn(null);
     if (!cap) { if (ts && !ts.cancel) hint('No voice heard. Moving on.'); return null; }
     const entry = { a, b, label, R: null, buf: null, who: 'you' }; ts.results.push(entry); renderTeach();
@@ -3613,7 +3630,7 @@ function yBuild(prap, gFrom, gTo) {
     const S = parses[pi].syl; let i0 = 0;
     for (let k = 0; k < S.length; k++) if (S[k].pauseAfter || k === S.length - 1) {
       const units = S.slice(i0, k + 1).reduce((p, q) => p + q.units, 0);
-      lines.push({ pi, i0, i1: k, g0: g + i0, g1: g + k, units, st: null }); i0 = k + 1;
+      lines.push({ pi, i0, i1: k, g0: g + i0, g1: g + k, units, st: null, soft: S.slice(i0, k + 1).some(q => q.soft) }); i0 = k + 1;
     }
     x._g0 = g; g += S.length;
   });
@@ -3628,7 +3645,7 @@ function yRender() {
       const L = C.lines[li]; let h = `<div class="yl" data-l="${li}">`;
       for (let k = L.i0; k <= L.i1; k++) {
         const a = P.syl[k], g = x._g0 + k;
-        h += `<span class="ak${a.viralam ? ' vir' : ''}" data-g="${g}" data-s="${a.svara}"><b>${akH(a.t)}</b></span>`;
+        h += `<span class="ak${a.viralam ? ' vir' : ''}${a.soft ? ' soft' : ''}" data-g="${g}" data-s="${a.svara}"${a.soft ? ' title="chanted softly — not scored"' : ''}><b>${akH(a.t)}</b></span>`;
         if (a.wordEnd || k === L.i1) h += a.pauseAfter ? `<span class="pause">${a.pauseAfter === 2 ? '॥' : '।'}</span> ` : ' ';
       }
       out.push(h + '</div>'); li++;
@@ -3866,8 +3883,8 @@ function yListenLine(l, R) {
       res(ok && ch ? M.slice(ch.f0, lastLoud + 30) : null); };
     const fn = (f, hz, db) => {
       const fl = Y.floor; $('#yMeter>span').style.width = Math.max(0, Math.min(100, (db - fl) * 3)) + '%';
-      if (!ch) { loud = db > fl + 10 ? loud + 1 : 0; if (loud >= 8) { ch = { f0: Math.max(0, f - 28) }; lastLoud = f; } return; }
-      if (db >= fl + 6) { quiet = 0; lastLoud = f; } else quiet++; nuc = cnt(db);
+      if (!ch) { loud = db > fl + (L.soft ? 5 : 10) ? loud + 1 : 0; if (loud >= 8) { ch = { f0: Math.max(0, f - 28) }; lastLoud = f; } return; }
+      if (db >= fl + (L.soft ? 3 : 6)) {   // a softly chanted line (the Gāyatrī in TA 1.11) is still the voice quiet = 0; lastLoud = f; } else quiet++; nuc = cnt(db);
       const said = (lastLoud - ch.f0 - 20) / 100 / exp, sp = nuc / (nsyl * nucRate()); spNow = sp;
       if (T) {
         if (!fed) fed = Math.max(0, ch.f0 - 10);
