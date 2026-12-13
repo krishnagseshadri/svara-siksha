@@ -755,9 +755,10 @@ const Core = (() => {
       // SVARA
       if (v.length >= 2) {
         const m = a.svara === 'H' ? pct(v, 0.75) : median(v); r.pitch = m;
-        if (a.svara === 'L') { r.svara = m <= -0.5 * Lst * k_ ? 1 : m <= -0.2 * Lst * k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'L_high']); else if (m < -(4 * Lst + 4)) { r.svara = 0.6; r.issues.push(['svara', 'L_deep']); } }   // a deeper or stepped-down anudātta is the sampradāya; only a plunge far below is flagged
-        else if (a.svara === 'H') { r.svara = m >= 0.5 * Hst * k_ ? 1 : m >= 0.2 * Hst * k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'H_low']); }
-        else { const t = Math.min(Lst, Hst); const d = Math.abs(m); r.svara = d <= 0.45 * t / k_ ? 1 : d <= 0.8 * t / k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', m > 0 ? 'M_high' : 'M_low']); drift.push([s, m]); }
+        const pa = opt.par ? 0.6 : 1;   // pārāyaṇam: quicker, glides between notes; judge the direction more than the depth
+        if (a.svara === 'L') { r.svara = m <= -0.5 * Lst * k_ * pa ? 1 : m <= -0.2 * Lst * k_ * pa ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'L_high']); else if (m < -(4 * Lst + 4)) { r.svara = 0.6; r.issues.push(['svara', 'L_deep']); } }   // a deeper or stepped-down anudātta is the sampradāya; only a plunge far below is flagged
+        else if (a.svara === 'H') { const fh = opt.par && (a.pauseAfter || k === N - 1) ? 0.7 : 1; r.svara = m >= 0.5 * Hst * k_ * pa * fh ? 1 : m >= 0.2 * Hst * k_ * pa * fh ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'H_low']); }
+        else { const t = Math.min(Lst, Hst) / pa; const d = Math.abs(m); r.svara = d <= 0.45 * t / k_ ? 1 : d <= 0.8 * t / k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', m > 0 ? 'M_high' : 'M_low']); drift.push([s, m]); }
         // SAMA (steadiness within the vowel)
         let sd;
         if (a.svara === 'H') { // detrend: allow the rising glide
@@ -765,7 +766,7 @@ const Core = (() => {
           v.forEach((y, i) => { sxy += (i - mx) * (y - mv); sxx += (i - mx) ** 2; });
           const b = sxx ? sxy / sxx : 0; sd = Math.sqrt(v.reduce((p, y, i) => p + (y - mv - b * (i - mx)) ** 2, 0) / n);
         } else { const mv = v.reduce((p, q) => p + q, 0) / v.length; sd = Math.sqrt(v.reduce((p, y) => p + (y - mv) ** 2, 0) / v.length); }
-        r.sd = sd; r.sama = sd < 0.35 / k_ ? 1 : sd < 0.65 / k_ ? 0.6 : 0; if (r.sama < 1) r.issues.push(['sama', 'wobble']);
+        const sw = opt.par ? 1.7 : 1; r.sd = sd; r.sama = sd < 0.35 * sw / k_ ? 1 : sd < 0.65 * sw / k_ ? 0.6 : 0; if (r.sama < 1) r.issues.push(['sama', 'wobble']);
       } else { r.issues.push(['svara', 'unvoiced']); }
       // MATRA
       const sc = speechCount(F, s, e); const u = sc / tpu; r.units = u; const ratio = u / a.units;
@@ -790,6 +791,16 @@ const Core = (() => {
       // VARNA (vs reference)
       if (refDist) { const d = refDist[k]; if (d != null && !isNaN(d)) { r.vd = d; r.varna = d < vOk ? 1 : d < vBad ? 0.6 : 0; if (r.varna < 1) r.issues.push(['varna', 'diff']); } }
       res.push(r);
+    }
+    if (opt.par) {
+      // pārāyaṇam: syllable edges found from your voice alone are not exact, so a syllable that looks stretched next to one that looks
+      // rushed is usually a misplaced edge. Judge length over each syllable and its neighbours; flag only a clear hrasva↔dīrgha swap.
+      for (let k = 0; k < N; k++) { const r = res[k]; if (r.matra == null) continue; let uu = 0, ex = 0;
+        for (let j = Math.max(0, k - 1); j <= Math.min(N - 1, k + 1); j++) { uu += res[j].units || 0; ex += S[j].units; }
+        const w = ex ? uu / ex : 1, ratio = (r.units || 0) / S[k].units, fin = S[k].pauseAfter || k === N - 1;
+        const swap = (S[k].vm === 1 && ratio > 2.3 && !fin) || (S[k].vm >= 2 && ratio < 0.45);
+        if (!swap && w >= 0.6 && w <= 1.6) { r.matra = 1; r.issues = r.issues.filter(i => i[0] !== 'matra'); }
+        else if (!swap && r.matra === 0) r.matra = 0.6; }
     }
     if (opt.spec) samhitaChecks(F, P, A.seg, res, opt.spec, k_, tpu, opt.refNas);
     const ANG = ['varna', 'svara', 'matra', 'balam', 'sama', 'santana', 'anusvara', 'anunasika', 'virama', 'sandhi'];
@@ -1628,9 +1639,10 @@ const Core = (() => {
       // SVARA
       if (v.length >= 2) {
         const m = a.svara === 'H' ? pct(v, 0.75) : median(v); r.pitch = m;
-        if (a.svara === 'L') { r.svara = m <= -0.5 * Lst * k_ ? 1 : m <= -0.2 * Lst * k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'L_high']); else if (m < -(4 * Lst + 4)) { r.svara = 0.6; r.issues.push(['svara', 'L_deep']); } }   // a deeper or stepped-down anudātta is the sampradāya; only a plunge far below is flagged
-        else if (a.svara === 'H') { r.svara = m >= 0.5 * Hst * k_ ? 1 : m >= 0.2 * Hst * k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'H_low']); }
-        else { const t = Math.min(Lst, Hst); const d = Math.abs(m); r.svara = d <= 0.45 * t / k_ ? 1 : d <= 0.8 * t / k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', m > 0 ? 'M_high' : 'M_low']); drift.push([s, m]); }
+        const pa = opt.par ? 0.6 : 1;   // pārāyaṇam: quicker, glides between notes; judge the direction more than the depth
+        if (a.svara === 'L') { r.svara = m <= -0.5 * Lst * k_ * pa ? 1 : m <= -0.2 * Lst * k_ * pa ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'L_high']); else if (m < -(4 * Lst + 4)) { r.svara = 0.6; r.issues.push(['svara', 'L_deep']); } }   // a deeper or stepped-down anudātta is the sampradāya; only a plunge far below is flagged
+        else if (a.svara === 'H') { const fh = opt.par && (a.pauseAfter || k === N - 1) ? 0.7 : 1; r.svara = m >= 0.5 * Hst * k_ * pa * fh ? 1 : m >= 0.2 * Hst * k_ * pa * fh ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'H_low']); }
+        else { const t = Math.min(Lst, Hst) / pa; const d = Math.abs(m); r.svara = d <= 0.45 * t / k_ ? 1 : d <= 0.8 * t / k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', m > 0 ? 'M_high' : 'M_low']); drift.push([s, m]); }
         // SAMA (steadiness within the vowel)
         let sd;
         if (a.svara === 'H') { // detrend: allow the rising glide
@@ -1638,7 +1650,7 @@ const Core = (() => {
           v.forEach((y, i) => { sxy += (i - mx) * (y - mv); sxx += (i - mx) ** 2; });
           const b = sxx ? sxy / sxx : 0; sd = Math.sqrt(v.reduce((p, y, i) => p + (y - mv - b * (i - mx)) ** 2, 0) / n);
         } else { const mv = v.reduce((p, q) => p + q, 0) / v.length; sd = Math.sqrt(v.reduce((p, y) => p + (y - mv) ** 2, 0) / v.length); }
-        r.sd = sd; r.sama = sd < 0.35 / k_ ? 1 : sd < 0.65 / k_ ? 0.6 : 0; if (r.sama < 1) r.issues.push(['sama', 'wobble']);
+        const sw = opt.par ? 1.7 : 1; r.sd = sd; r.sama = sd < 0.35 * sw / k_ ? 1 : sd < 0.65 * sw / k_ ? 0.6 : 0; if (r.sama < 1) r.issues.push(['sama', 'wobble']);
       } else { r.issues.push(['svara', 'unvoiced']); }
       // MATRA
       const sc = speechCount(F, s, e); const u = sc / tpu; r.units = u; const ratio = u / a.units;
@@ -1663,6 +1675,16 @@ const Core = (() => {
       // VARNA (vs reference)
       if (refDist) { const d = refDist[k]; if (d != null && !isNaN(d)) { r.vd = d; r.varna = d < vOk ? 1 : d < vBad ? 0.6 : 0; if (r.varna < 1) r.issues.push(['varna', 'diff']); } }
       res.push(r);
+    }
+    if (opt.par) {
+      // pārāyaṇam: syllable edges found from your voice alone are not exact, so a syllable that looks stretched next to one that looks
+      // rushed is usually a misplaced edge. Judge length over each syllable and its neighbours; flag only a clear hrasva↔dīrgha swap.
+      for (let k = 0; k < N; k++) { const r = res[k]; if (r.matra == null) continue; let uu = 0, ex = 0;
+        for (let j = Math.max(0, k - 1); j <= Math.min(N - 1, k + 1); j++) { uu += res[j].units || 0; ex += S[j].units; }
+        const w = ex ? uu / ex : 1, ratio = (r.units || 0) / S[k].units, fin = S[k].pauseAfter || k === N - 1;
+        const swap = (S[k].vm === 1 && ratio > 2.3 && !fin) || (S[k].vm >= 2 && ratio < 0.45);
+        if (!swap && w >= 0.6 && w <= 1.6) { r.matra = 1; r.issues = r.issues.filter(i => i[0] !== 'matra'); }
+        else if (!swap && r.matra === 0) r.matra = 0.6; }
     }
     if (opt.spec) samhitaChecks(F, P, A.seg, res, opt.spec, k_, tpu, opt.refNas);
     const ANG = ['varna', 'svara', 'matra', 'balam', 'sama', 'santana', 'anusvara', 'anunasika', 'virama', 'sandhi'];
@@ -3719,12 +3741,13 @@ function yScore(la, lb, x, refs) {
     const { syl, map } = ySyl(la, lb); let ref = null;
     if (refs && la === lb) { const L = YC.lines[la], R = refs; const a = R.seg[L.i0][0], b = R.seg[L.i1][1]; ref = { rx: R.x.slice(a * Core.HOP, b * Core.HOP + 800), n: Math.max(0, b - a), nas: R.nas ? R.nas.slice(L.i0, L.i1 + 1) : null, seg: R.seg.slice(L.i0, L.i1 + 1).map(([s, e]) => [s - a, e - a]) }; }
     let R = null;
-    try { R = await CW('take', { all: x, sr: 16000, base: DB.settings.base, floor: Y.floor, opt: { Lst: DB.settings.Lst, Hst: DB.settings.Hst, strict: DB.settings.strict }, syl, ref }, null, null, { ch: 'ytake', timeout: 60000 }); } catch (e) { console.warn('yScore failed', e && e.message); R = null; }
+    try { R = await CW('take', { all: x, sr: 16000, base: DB.settings.base, floor: Y.floor, opt: { Lst: DB.settings.Lst, Hst: DB.settings.Hst, strict: DB.settings.strict, par: true }, syl, ref }, null, null, { ch: 'ytake', timeout: 60000 }); } catch (e) { console.warn('yScore failed', e && e.message); R = null; }
     if (R && R.warp) DB.settings.warp = Math.round(((DB.settings.warp || 1) * 0.7 + R.warp * 0.3) * 50) / 50;
     for (let l = la; l <= lb; l++) YC.lines[l].st = R ? 'scored' : 'unscored';
     if (!R) { for (let l = la; l <= lb; l++) yMark(l, 'skip'); return; }
-    R.res.forEach(r => { const m = map[r.k]; if (!m) return; YC.res.set(m.g, r); const vs = ANG.concat(SAM).map(g => r[g]).filter(v => v != null), v = vs.length ? Math.min(...vs) : null;
-      const el = $(`#yText .ak[data-g="${m.g}"]`); if (el && v != null) { el.classList.remove('r-good', 'r-ok', 'r-bad'); el.classList.add(v >= 1 ? 'r-good' : v > 0 ? 'r-ok' : 'r-bad'); }
+    R.res.forEach(r => { const m = map[r.k]; if (!m) return; YC.res.set(m.g, r); const vs = ANG.concat(SAM).map(g => r[g]).filter(v => v != null), v = vs.length ? vs.reduce((a, b) => a + b, 0) / vs.length : null;
+      // the colour follows the score (the average of the aṅgas); red only when the syllable is clearly wrong
+      const el = $(`#yText .ak[data-g="${m.g}"]`); if (el && v != null) { el.classList.remove('r-good', 'r-ok', 'r-bad'); el.classList.add(v >= 0.9 ? 'r-good' : v >= 0.65 ? 'r-ok' : 'r-bad'); }
       if (el) markAk(el, YC.parses[m.pi].syl[m.k], r, 'overall'); }); if ($('#yText .mk')) $('#yText').classList.add('marked');
     const sc = R.sc.overall; if (R.secPerUnit > 0.08 && R.secPerUnit < 1) Y.spuSeen.push(R.secPerUnit);
     Y.scored.push({ la, lb, sc: R.sc, units: map.length, issues: R.res.flatMap(r => r.issues.filter(i => i[1] !== 'unvoiced' && r[i[0]] === 0).map(i => [map[r.k].pi, map[r.k].k, i[0], i[1]])) });
@@ -3789,7 +3812,12 @@ function yFollow(la, lb) {
       const b = best(); for (let l = la; l <= lb; l++) if (C.lines[l].st !== 'scored' && C.lines[l].st !== 'heard') yMark(l, l < b.L ? 'heard' : '');
       Y.line = Math.min(lb, b.L); yBookmark(b.L);
       if (b.L > lb && !b.pend) return fin();
-      Y.shownL = b.L; yCur(b.L); Y.onLine && Y.onLine(b.L);
+      // steady display: a reading that puts you behind the line shown, or far ahead of it, must hold for two stretches before the
+      // highlight follows it (look-alike lines and a quick pace otherwise make it hop back and forth)
+      const sh = Y.shownL ?? la, dL = b.L - sh;
+      if (dL >= 0 && dL <= 4) { Y.holdN = 0; Y.holdL = null; }
+      else { Y.holdN = Y.holdL != null && Math.abs(Y.holdL - b.L) <= 1 ? (Y.holdN || 0) + 1 : 1; Y.holdL = b.L; if (Y.holdN < (dL < 0 ? 3 : 2)) return; Y.holdN = 0; Y.holdL = null; }
+      if (b.L !== sh) { Y.shownL = b.L; Y.shownG = null; yCur(b.L); Y.onLine && Y.onLine(b.L); }
     };
     const fn = (f, hz, db) => {
       if (done) return;
@@ -3803,8 +3831,9 @@ function yFollow(la, lb) {
       if (hz > 0 && db > quietT && f % 3 === 0) ch.obs.push(Core.st(hz) - st0);
       // the cursor runs at your current pace from where the best reading says this stretch began
       const b = best(), t = (b.pend ? b.pend.t : 0) + (lastLoud - ch.f0 - 20) / 100; let acc = 0, g = null;
-      outer: for (let l = b.L; l <= Math.min(lb, b.L + 4); l++) { const Ln = C.lines[l], P = C.parses[Ln.pi]; for (let k = Ln.i0; k <= Ln.i1; k++) { acc += P.syl[k].units * b.spu; if (acc >= t) { g = C.list[Ln.pi]._g0 + k; if (l !== Y.shownL) { Y.shownL = l; yCur(l); } break outer; } } }
-      if (g != null && g !== Y.shownG) { Y.shownG = g; yNow(g); }
+      outer: for (let l = b.L; l <= Math.min(lb, b.L + 4); l++) { const Ln = C.lines[l], P = C.parses[Ln.pi]; for (let k = Ln.i0; k <= Ln.i1; k++) { acc += P.syl[k].units * b.spu; if (acc >= t) { g = C.list[Ln.pi]._g0 + k; if (l > Y.shownL) { Y.shownL = l; yCur(l); } break outer; } } }
+      // the cursor only moves forward inside a stretch; a change of mind about where you are waits for the reading (below)
+      if (g != null && (Y.shownG == null || g > Y.shownG)) { Y.shownG = g; yNow(g); }
       if (quiet === 30) {
         const t1 = (lastLoud - ch.f0 - 20) / 100, c = ch; ch = null;
         if (t1 >= 0.35) { const xs = [], d = c.dbs.slice(20, c.dbs.length - 30); for (let q = 0; q < d.length; q++) { let a = 0, n = 0; for (let r = Math.max(0, q - 2); r <= Math.min(d.length - 1, q + 2); r++) { a += d[r]; n++; } xs.push(a / n); }
@@ -3814,9 +3843,9 @@ function yFollow(la, lb) {
     M.listeners.add(fn);
     const iv = setInterval(() => {
       if (!Y || Y.cancel) return fin();
-      if (Y.jump != null) { const j = Y.jump; Y.jump = null; if (j < la || j > lb) { Y.redirect = j; return fin(); } commit(chunks.length - 1); ch = null; const sp0 = best().spu; beam = seed(j).map(h => ({ ...h, cost: 0.5 * Math.pow(Math.log(h.spu / sp0) / 0.15, 2) })); Y.line = j; Y.shownL = j; yCur(j); yHint('Continue from the highlighted line.'); }
+      if (Y.jump != null) { const j = Y.jump; Y.jump = null; if (j < la || j > lb) { Y.redirect = j; return fin(); } commit(chunks.length - 1); ch = null; const sp0 = best().spu; beam = seed(j).map(h => ({ ...h, cost: 0.5 * Math.pow(Math.log(h.spu / sp0) / 0.15, 2) })); Y.line = j; Y.shownL = j; Y.shownG = null; Y.holdN = 0; Y.holdL = null; yCur(j); yHint('Continue from the highlighted line.'); }
     }, 100);
-    yCur(la); Y.shownL = la; Y.onLine && Y.onLine(la);
+    yCur(la); Y.shownL = la; Y.shownG = null; Y.holdN = 0; Y.holdL = null; Y.onLine && Y.onLine(la);
   });
 }
 // one student line in charcha: wait for the voice, end after a short quiet
@@ -3906,12 +3935,12 @@ async function yStart(fromLine) {
       // charcha: alternate lines
       const teacherTurn = ((l - (Y.c0 ??= l)) % 2 === 0) === (first === 'teacher');
       if (teacherTurn && R) {
-        yMark(l, 't-teacher'); yCur(l); yHint('Teacher'); await yPlay(R, l, l); if (!Y || Y.cancel) break; if (Y.jump != null) { Y.c0 = Y.jump; continue; }
+        yMark(l, 't-teacher'); yCur(l); yHint('Teacher'); await yPlay(R, l, l); if (!Y || Y.cancel) break; if (Y.jump != null) continue;   // each line keeps its turn (teacher's or yours) when you move back or ahead
         C.lines[l].st = 'teacher'; Y.line = l + 1; yBookmark(l + 1); l++; await new Promise(r => setTimeout(r, 40)); continue;
       }
       { const nl = l + 1; if (nl < C.lines.length) { const nR = C.lines[nl].pi === L.pi ? R : await Promise.race([loadRef(C.list[C.lines[nl].pi]), new Promise(r => setTimeout(() => r(null), 30))]); yPreload(nR, nl, nl); } }
       yMark(l, 't-you'); yCur(l); yHint(teacherTurn ? `No teacher’s recording here: you say this line too.` : 'Your line');
-      const x = await yListenLine(l, R); if (!Y || Y.cancel) break; if (Y.jump != null) { Y.c0 = Y.jump; continue; }
+      const x = await yListenLine(l, R); if (!Y || Y.cancel) break; if (Y.jump != null) continue;   // each line keeps its turn (teacher's or yours) when you move back or ahead
       if (x) { C.lines[l].st = 'heard'; yMark(l, 'heard'); yScore(l, l, x, R); } else { yMark(l, 'skip'); yHint('No voice heard; moving on.'); }
       Y.line = l + 1; yBookmark(l + 1); l++;
     }
