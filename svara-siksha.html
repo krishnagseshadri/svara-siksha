@@ -3530,9 +3530,17 @@ $('#bkSave').onclick = async () => {
   } catch (e) { msg.textContent = 'Could not make the backup: ' + e.message; }
 };
 $('#bkLoad').onchange = async e => {
-  const f = e.target.files[0], msg = $('#bkMsg2'); if (!f) return; e.target.value = '';
-  msg.textContent = `Reading ${f.name} (${(f.size / 1048576).toFixed(0)} MB)…`;
+  const picked = e.target.files[0], msg = $('#bkMsg2'); if (!picked) return;
+  msg.textContent = `Reading ${picked.name} (${(picked.size / 1048576).toFixed(0)} MB)…`;
   try {
+    // Read the whole file at once, straight after picking. A file chosen from Google Drive or another cloud app on a
+    // tablet can stop being readable part-way through ("permission problems"); a copy in memory cannot.
+    let f;
+    try { f = new Blob([await picked.arrayBuffer()]); } catch (x) {
+      if (x && x.name === 'NotReadableError') throw new Error('the tablet would not let the app read this file where it is (this happens with files opened straight from Google Drive). Download the backup to the tablet first — in Drive: ⋮ → Download — then tap Restore and pick it from Downloads');
+      throw x;
+    }
+    e.target.value = '';
     // a phone or tablet may rename the file (…svb.bin, or with no extension): it is checked by its contents, not its name
     try { await navigator.storage?.persist?.(); } catch (_) {}
     const est = await navigator.storage?.estimate?.().catch(() => null);
@@ -3552,7 +3560,7 @@ $('#bkLoad').onchange = async e => {
     BUILTIN.forEach(p => Object.assign(p, DB.meta[p.id] || {}));
     save(); msg.textContent = `Restored ${H.files.length} recordings and your progress (backup of ${(H.saved || '').slice(0, 10)}). Reloading…`;
     setTimeout(() => location.reload(), 1200);
-  } catch (x) { msg.textContent = 'Could not restore: ' + (x && x.name === 'QuotaExceededError' ? 'this device ran out of storage space for the recordings' : x.message) + '.'; }
+  } catch (x) { e.target.value = ''; msg.textContent = 'Could not restore: ' + (x && x.name === 'QuotaExceededError' ? 'this device ran out of storage space for the recordings' : x && x.name === 'NotReadableError' ? 'the tablet stopped the app reading the file. Download the backup to the tablet first (in Drive: ⋮ → Download), then pick it from Downloads' : x.message) + '.'; }
 };
 // ---------- practice log across devices: a Google Sheet behind the teacher's Apps Script ----------
 // Each session is sent once (s.syn), then kept here as well. Sessions recorded before anyone signed in belong to the first person who does.
