@@ -1263,7 +1263,7 @@ const Core = (() => {
     anusvaraAgama: { a: '15.4', p: 147, s: 'श्वादिषु चैकपद ऊष्मपरः', en: 'In śvā- and the like, within one word, before an ūṣman, an anusvāra is added.' },
   };
   const TPR = {
-    L_high: ['anudatta', 'nicaih'], L_deep: ['anudatta'], H_low: ['svarita', 'svaritHi', 'svaritAfter'],
+    L_high: ['anudatta', 'nicaih'], L_deep: ['anudatta'], H_low: ['svarita', 'svaritaHi', 'svaritAfter'],
     M_high: ['pracaya', 'udattaSama'], M_low: ['pracaya', 'pracayNot', 'uccaih'],
     short_long: ['dirgha'], long_short: ['hrasva'], short: ['hrasva', 'dirgha'], long: ['hrasva'],
     jihva_missing: ['jihva', 'visarga'], upadh_missing: ['jihva', 'visarga'],
@@ -2155,7 +2155,7 @@ const Core = (() => {
     anusvaraAgama: { a: '15.4', p: 147, s: 'श्वादिषु चैकपद ऊष्मपरः', en: 'In śvā- and the like, within one word, before an ūṣman, an anusvāra is added.' },
   };
   const TPR = {
-    L_high: ['anudatta', 'nicaih'], L_deep: ['anudatta'], H_low: ['svarita', 'svaritHi', 'svaritAfter'],
+    L_high: ['anudatta', 'nicaih'], L_deep: ['anudatta'], H_low: ['svarita', 'svaritaHi', 'svaritAfter'],
     M_high: ['pracaya', 'udattaSama'], M_low: ['pracaya', 'pracayNot', 'uccaih'],
     short_long: ['dirgha'], long_short: ['hrasva'], short: ['hrasva', 'dirgha'], long: ['hrasva'],
     jihva_missing: ['jihva', 'visarga'], upadh_missing: ['jihva', 'visarga'],
@@ -2921,6 +2921,7 @@ function listenTurn(teacherSec, multi, opt = {}) {
     // where you are in the words (followed against the teacher's recording of this part), when that recording is at hand
     let T = null; try { if (opt.track && opt.track.n > 30) T = Core.tracker(opt.track.rx, opt.track.n, DB.settings.warp || 1); } catch (e) { T = null; }
     const ring = []; let fed = false, rawN = 0, trimAt = 0, prog = 0;
+    const isV = yVoice();   // pitched sound counts as your voice; a fan or traffic does not
     const stream = Core.makeStream((fi, hz, db) => {
       f++; if (f < 25) return;   // ignore the teacher's echo tail
       const t = c.currentTime, voiced = hz > 0 && db > floor + 10; if (db > maxDb) maxDb = db;
@@ -2936,14 +2937,14 @@ function listenTurn(teacherSec, multi, opt = {}) {
         // a voice that is still going from the previous turn does not start this one
         if (opt.second && preN < 10) { loudRun = 0; return; }
         // in a noisy place (a car, traffic) the voice stands only a few dB above the room: there a pitched sound counts, since noise has no pitch
-        const noisy = floor > -40, on = noisy ? hz > 0 && db > floor + 4 : db > floor + (opt.soft ? 5 : 10);   // a softly chanted line starts lower
+        const noisy = floor > -40, on = isV(f, hz, db, floor + (noisy ? 4 : opt.soft ? 5 : 10));   // a softly chanted line starts lower
         // 12 of the last 18 frames (a flickering pitch in noise still counts); in a quiet room this is as before, nearly continuous
         onWin.push(on ? 1 : 0); if (onWin.length > 18) onWin.shift(); loudRun = onWin.reduce((p, q) => p + q, 0); if (loudRun >= 12 && (noisy || on)) started = f - 18;
       } else {
         // the pauses at the daṇḍas inside a several-sentence turn are counted as the voice resumes after them
         recent.push(db); if (recent.length > 400) recent.shift();
         if (!(f % 25) && recent.length >= 200 && (lastLoud - started) / Math.max(60, expF) >= 0.85) { const p10 = recent.slice().sort((a, b) => a - b)[Math.floor(recent.length * 0.1)]; if (p10 > floor + 5) { floor = Math.min(p10 - 1, ts.floor + 18); } }
-        if (floor > -40 ? !(hz > 0 && db > floor + 3) : db < floor + (opt.soft ? 3 : 6)) quiet++; else { if (quiet >= 25 && f - lastResume >= 80) { pz++; lastResume = f; } quiet = 0; lastLoud = f; } nuc = cnt(db);
+        if (!isV(f, hz, db, floor + (floor > -40 ? 3 : opt.soft ? 3 : 6))) quiet++; else { if (quiet >= 25 && f - lastResume >= 80) { pz++; lastResume = f; } quiet = 0; lastLoud = f; } nuc = cnt(db);
         const said = (lastLoud - started) / Math.max(60, expF);   // how much of the line you have chanted, at your pace
         // with several sentences in the turn, the pauses at the daṇḍas inside it must not end it
         // sp: share of the syllables heard (from the nuclei), said: share of the time your pace needs
@@ -3782,6 +3783,13 @@ function yScore(la, lb, x, refs) {
   Y.q = job.catch(() => { });
 }
 function ySumLive() { if (!Y) return; const S = Y.scored; if (!S.length) return; const u = S.reduce((p, q) => p + q.units, 0), ov = Math.round(S.reduce((p, q) => p + q.sc.overall * q.units, 0) / u); $('#yScore').textContent = `So far ${ov} · ${S.length} stretch${S.length === 1 ? '' : 'es'} heard`; }
+// ---------- your voice, not the room ----------
+// A sound counts as your voice only when it has a pitch in the range of a chanting voice (a fan, traffic, rain or clatter has none).
+// The consonants between vowels carry no pitch, so a loud frame within 150 ms of a pitched one still counts as voice.
+function yVoice() {
+  let lastP = -1e9;
+  return (f, hz, db, thr) => { if (hz > 70 && hz < 650 && db > thr) lastP = f; return db > thr && f - lastP <= 15; };
+}
 // ---------- following your voice (alone, or wherever there is no teacher's recording) ----------
 // At every pause the follower weighs a few readings of what you just chanted: one line, two or more lines run together, half a line
 // (a breath inside it), or a sound that is not in the text. Each reading is scored by duration at your pace, the number of syllable beats
@@ -3800,6 +3808,7 @@ function yNuclei(x, prom) { let c = 0, lastMin = x[0], up = false, peak = -1e9; 
 function yPrior() { if (DB.settings.parSpu) return DB.settings.parSpu; const v = DB.sessions.map(s => s.spu).filter(x => x > 0.08 && x < 0.9).slice(-30).sort((a, b) => a - b); return v.length >= 3 ? v[v.length >> 1] : 0.25; }
 function yFollow(la, lb) {
   return new Promise(res => {
+    const isV = yVoice();
     const C = YC, M = Y.M, O = { sig: 0.3, wp: 3, pn: [0, 0.8, 2, 3, 4], pm: 4, px: 6, K: 24, ks: 0.3, del: 4, sn: 0.2, nw: 2, ps: 0.3 };
     const PR = yPrior(), units = (a, n) => { let u = 0; for (let l = a; l < a + n; l++) u += C.lines[l].units; return u; }, nsyl = (a, n) => { let u = 0; for (let l = a; l < a + n; l++) u += C.lines[l].i1 - C.lines[l].i0 + 1; return u; };
     const sylOf = (a, n) => { const s = []; for (let l = a; l < a + n; l++) { const L = C.lines[l]; s.push(...C.parses[L.pi].syl.slice(L.i0, L.i1 + 1)); } return s; };
@@ -3850,9 +3859,9 @@ function yFollow(la, lb) {
       if (f % 10 === 0 || hist.length < 50) { const s = hist.slice().sort((a, b) => a - b); fl = Math.max(Y.floor - 3, s[Math.floor(s.length * 0.1)]); sp = s[Math.floor(s.length * 0.9)]; }
       const loudT = fl + Math.max(10, 0.45 * (sp - fl)), quietT = fl + Math.max(6, 0.3 * (sp - fl));
       $('#yMeter>span').style.width = Math.max(0, Math.min(100, (db - fl) / Math.max(12, sp - fl) * 100)) + '%';
-      if (!ch) { loud = db > loudT ? loud + 1 : 0; if (loud >= 8) { ch = { f0: Math.max(0, f - 28), obs: [], dbs: [] }; lastLoud = f; quiet = 0; } return; }
+      if (!ch) { loud = isV(f, hz, db, loudT) ? loud + 1 : 0; if (loud >= 8) { ch = { f0: Math.max(0, f - 28), obs: [], dbs: [] }; lastLoud = f; quiet = 0; } return; }
       ch.dbs.push(db);
-      if (db >= quietT) { quiet = 0; lastLoud = f; } else quiet++;
+      if (isV(f, hz, db, quietT)) { quiet = 0; lastLoud = f; } else quiet++;
       if (hz > 0 && db > quietT && f % 3 === 0) ch.obs.push(Core.st(hz) - st0);
       // the cursor runs at your current pace from where the best reading says this stretch began
       const b = best(), t = (b.pend ? b.pend.t : 0) + (lastLoud - ch.f0 - 20) / 100; let acc = 0, g = null;
@@ -3879,6 +3888,7 @@ function yListenLine(l, R) {
     const M = Y.M, C = YC, L = C.lines[l]; let ch = null, quiet = 0, loud = 0, lastLoud = 0, done = false, t0 = Date.now(), nuc = 0, how = '', spAt = 0; const cnt = nucCounter();
     const nsyl = L.i1 - L.i0 + 1, units = L.units;
     // your own pace, learnt from your earlier lines; to begin with, the teacher's pace as you hear it
+    const isV = yVoice();
     if (!Y.eSpu) Y.eSpu = DB.settings.parSpuMe || (R ? (yClip(R, l, l)[1] - 0.12) / refRate() / units : Y.spu);
     const exp = units * Y.eSpu;
     // where you are in the line, followed against the teacher's recording of it (when there is one): the words reached decide the end
@@ -3891,9 +3901,11 @@ function yListenLine(l, R) {
       res(ok && ch ? M.slice(ch.f0, lastLoud + 30) : null); };
     const fn = (f, hz, db) => {
       const fl = Y.floor; $('#yMeter>span').style.width = Math.max(0, Math.min(100, (db - fl) * 3)) + '%';
-      if (!ch) { loud = db > fl + (L.soft ? 5 : 10) ? loud + 1 : 0; if (loud >= 8) { ch = { f0: Math.max(0, f - 28) }; lastLoud = f; } return; }
+      // in a noisy room the voice stands only a few dB above it: there pitch, not loudness, tells it apart
+      const noisy = fl > -40, onT = fl + (noisy ? 4 : L.soft ? 5 : 10), offT = fl + (noisy ? 3 : L.soft ? 3 : 6);
+      if (!ch) { loud = isV(f, hz, db, onT) ? loud + 1 : 0; if (loud >= 8) { ch = { f0: Math.max(0, f - 28) }; lastLoud = f; } return; }
       // a softly chanted line (the Gāyatrī in TA 1.11) is still the voice
-      if (db >= fl + (L.soft ? 3 : 6)) { quiet = 0; lastLoud = f; } else quiet++; nuc = cnt(db);
+      if (isV(f, hz, db, offT)) { quiet = 0; lastLoud = f; } else quiet++; nuc = cnt(db);
       const said = (lastLoud - ch.f0 - 20) / 100 / exp, sp = nuc / (nsyl * nucRate()); spNow = sp;
       if (T) {
         if (!fed) fed = Math.max(0, ch.f0 - 10);
