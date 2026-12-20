@@ -176,6 +176,7 @@ table{border-collapse:collapse;width:100%}td,th{padding:8px;border-bottom:1px so
 .ytext{padding:4px 0 40vh}
 .ytext .ykv{margin:6px 0 2px;font:500 12px Hind,sans-serif;color:var(--mute);letter-spacing:.04em}
 .ytext .yh{margin:18px 0 4px;font:600 15px Hind,sans-serif;color:var(--mute);border-top:1px solid var(--line);padding-top:8px}
+.ytext .yh .yno{margin-left:10px;padding:1px 8px;border:1px solid var(--line);border-radius:10px;font-weight:600;color:var(--ink,#333)}
 .ytext .yl{padding:4px 8px;border-radius:10px;margin:2px 0;border-left:4px solid transparent;line-height:1.2;opacity:.7}
 .ytext .yl.cur{opacity:1;background:light-dark(#f9f8f4,#1f1e1b);border-left-color:var(--acc)}
 .ytext .yl.heard{opacity:1}
@@ -2245,7 +2246,7 @@ const COMP = k => k === 'us' || k === 'sj' || k === 'ss' || k === 'ab';
 function grpLabel(g) { const b = BUILTIN.find(x => x.grp === g); return b && b.gl ? b.gl : 'Anuvāka ' + g.split('.').pop(); }
 // the running number of each daśinī / pañcāśat within its prapāṭhaka (praśna), as the books print it after each one — e.g. TB 2.5.4.1 is 12
 const SERIAL = (() => { const c = {}, m = {}; BUILTIN.forEach(b => { if (!COMP(b.kind)) { c[b.prap] = (c[b.prap] || 0) + 1; m[b.id] = c[b.prap]; } }); return m; })();
-function dasLabel(b, withNo) { if (b.korvai) return 'Korvai'; return COMP(b.kind) ? 'Part ' + b.id.split('-').pop() : (b.kind === 'tb' ? 'Daśinī ' : 'Pañcāśat ') + b.id.split('.').pop() + (withNo && SERIAL[b.id] ? ' · № ' + SERIAL[b.id] : ''); }
+function dasLabel(b, withNo) { if (b.korvai) return 'Korvai'; return COMP(b.kind) ? 'Part ' + b.id.split('-').pop() : (b.kind === 'ts' ? 'Pañcāśat ' : 'Daśinī ') + b.id.split('.').pop() + (withNo && SERIAL[b.id] ? ' · № ' + SERIAL[b.id] : ''); }
 function renderPicker() {
   const p = PASS, mine = !p.builtin;
   const praps = [...new Set(BUILTIN.map(b => b.prap))];
@@ -3672,7 +3673,7 @@ function yRender() {
   const C = YC, out = []; let li = 0;
   C.list.forEach((x, pi) => {
     const P = C.parses[pi];
-    out.push(`<div class="yh" data-pi="${pi}">${esc(COMP(x.kind) ? x.title : x.title)}${x.hasRef ? ' <span class="note">♪</span>' : ''}</div>`);
+    out.push(`<div class="yh" data-pi="${pi}">${esc(COMP(x.kind) || !SERIAL[x.id] ? x.title : `${grpLabel(x.grp)} · ${dasLabel(x)}`)}${SERIAL[x.id] && !COMP(x.kind) ? ` <span class="yno">№ ${SERIAL[x.id]}</span>` : ''}${x.hasRef ? ' <span class="note">♪</span>' : ''}</div>`);
     while (li < C.lines.length && C.lines[li].pi === pi) {
       const L = C.lines[li]; let h = `<div class="yl" data-l="${li}">`;
       for (let k = L.i0; k <= L.i1; k++) {
