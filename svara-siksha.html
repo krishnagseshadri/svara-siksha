@@ -66,6 +66,7 @@ label.tg{display:inline-flex;gap:6px;align-items:center;min-height:44px;padding:
 .ak .sm-dh{top:-.12em;width:3px;height:.34em;transform:translateX(-50%);box-shadow:-5px 0 0 currentColor;margin-left:2.5px}
 .ak .sm-h.up,.ak .sm-dh.up{top:-.46em;height:.28em}
 .ak .sm-l.dn{bottom:-.26em}
+.ak .sm.sm-gm{left:auto;right:.12em;transform:none}
 .ak b{margin-top:.18em;margin-bottom:.3em}
 .ak .pl{font-weight:700;-webkit-text-stroke:.6px currentColor}
 .ak[data-s=L]{color:var(--lo)}.ak[data-s=H]{color:var(--hi)}
@@ -2222,6 +2223,9 @@ const ANG = ['varna', 'svara', 'matra', 'balam', 'sama', 'santana'], SAM = ['anu
 const akH = t => { const m = /\u1CDA/.test(t) ? 'dh' : /\u0951/.test(t) ? 'h' : /\u0952/.test(t) ? 'l' : ''; const b = t.replace(/[\u0951\u0952\u1CDA]/g, ''),
     // a vowel sign, anusvāra or repha above the letter pushes the svarita stroke higher; a u, ū, ṛ sign, virāma or a subscript r below pushes the anudātta bar lower — both stay visible
     up = /[\u0901\u0902\u093F\u0940\u0945\u0947-\u094C\uA8F3]|र्(?=[\u0915-\u0939])/.test(b) ? ' up' : '', dn = /[\u0941-\u0944\u094D]|्र/.test(b) ? ' dn' : '';
+  // a svarita written on the ꣳ / ꣴ ("gm", counted as a consonant) stands over that sign, as in the books, not over the vowel before it
+  const gm = (m === 'h' || m === 'dh') && /[\uA8F2\uA8F3\uA8F4][\u0951\u1CDA]/.test(t);
+  if (gm) return esc(b).replace(/(३)/g, '<span class="pl">$1</span>') + `<s class="sm sm-${m} up sm-gm" aria-hidden="true"></s>`;
   return esc(b).replace(/(३)/g, '<span class="pl">$1</span>') + (m ? `<s class="sm sm-${m}${m === 'l' ? dn : up}" aria-hidden="true"></s>` : ''); };
 const SVN = { L: 'anudātta (low)', M: 'udātta (reference)', H: 'svarita (raised)' };
 let P = null, PASS = null, range = null, rangePick = false, report = null, colourBy = 'marks', selWord = null;
