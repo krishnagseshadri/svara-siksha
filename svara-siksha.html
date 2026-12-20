@@ -2517,7 +2517,7 @@ function preloadClip(buf, t0, dur) {
 }
 function useClip(buf, t0, dur) {
   const k = clipKey(buf, t0, dur); let el = tPool.get(k); if (el && el.src !== el._src0) { tPool.delete(k); el = null; }
-  if (el && el !== tEl) { tEl.pause(); tEl = el; } else if (!el) { tEl.pause(); tEl.ontimeupdate = null; tEl.src = sliceWav(buf, t0, dur); }
+  if (el && el !== tEl) { tEl.pause(); tEl = el; } else if (!el) { tEl.pause(); tEl.ontimeupdate = null; const old = tEl.src; tEl.src = sliceWav(buf, t0, dur); if (old && old.startsWith('blob:') && ![...tPool.values()].some(e => e.src === old) && old !== (refBuf && refBuf._url)) URL.revokeObjectURL(old); }
   tEl.currentTime = 0; tEl.playbackRate = refRate(); tEl.defaultPlaybackRate = refRate(); return tEl;
 }
 // play part of the teacher's recording at the chosen speed; items are in recording seconds from the slice start
@@ -3703,7 +3703,7 @@ function loadRef(pass) {
     const out = await CW('ref', { x, text: pass.text, opt: { Lst: DB.settings.Lst, Hst: DB.settings.Hst, strict: 'gentle' } }, null, null, { ch: 'yref', timeout: 60000 });
     return out && out.seg ? { buf, s0, x, seg: out.seg, nas: out.nas } : null;
   })().catch(() => null);
-  yRefCache.set(pass.id, p); while (yRefCache.size > 8) yRefCache.delete(yRefCache.keys().next().value);
+  yRefCache.set(pass.id, p); while (yRefCache.size > 4) yRefCache.delete(yRefCache.keys().next().value);
   return p;
 }
 // the clip for lines la..lb of one passage: [start in the recording, length, start of the first line, lead-in]
@@ -3916,7 +3916,7 @@ function yListenLine(l, R) {
     const iv = setInterval(() => { if (!Y || Y.cancel || Y.jump != null) fin(false); else if (!ch && Date.now() - t0 > 12000) fin(false); }, 100);
   });
 }
-function yBookmark(l) { if (!YC) return; DB.par = { prap: YC.prap, from: YC.gFrom, to: YC.gTo, line: Math.min(l, YC.lines.length - 1), mode: $('#yMode').value, ts: Date.now() }; save(); }
+function yBookmark(l) { if (!YC) return; DB.par = { prap: YC.prap, from: YC.gFrom, to: YC.gTo, line: Math.min(l, YC.lines.length - 1), mode: $('#yMode').value, first: $('#yFirst').value, ts: Date.now(), live: !!Y }; save(); }
 // ---------- running a pārāyaṇam ----------
 async function yStart(fromLine) {
   if (Y || run || ts) return; stopPlay();
@@ -3926,6 +3926,7 @@ async function yStart(fromLine) {
   C.lines.forEach((L, i) => { if (i >= Y.line) { L.st = null; yMark(i, ''); } });
   $$('#yText .ak').forEach(e => { if (+e.dataset.g >= (C.lines[Y.line] ? C.lines[Y.line].g0 : 0)) { e.classList.remove('r-good', 'r-ok', 'r-bad', 'has-mk'); e.querySelector('.mk')?.remove(); } });
   $('#ySum').innerHTML = ''; $('#yCard').classList.add('running'); $('#yStart').disabled = true; $('#yResume').hidden = true; $('#yStop').disabled = false; ['#yChap', '#yFrom', '#yTo', '#yMode', '#yFirst'].forEach(s => $(s).disabled = true);
+  yBookmark(Y.line);
   Y.M = yMic();
   if (DB.settings.noise != null) Y.floor = DB.settings.noise;
   else { yHint('Stay quiet for a moment…'); const q = []; const fn = (f, hz, db) => q.push(db); Y.M.listeners.add(fn); await new Promise(r => setTimeout(r, 800)); Y.M.listeners.delete(fn); Y.floor = q.length ? Math.max(-75, Math.min(-25, Core.pct(q, 0.5))) : -60; }
@@ -3970,7 +3971,7 @@ async function yStart(fromLine) {
       if (x) { C.lines[l].st = 'heard'; yMark(l, 'heard'); yScore(l, l, x, R); } else { yMark(l, 'skip'); yHint('No voice heard; moving on.'); }
       Y.line = l + 1; yBookmark(l + 1); l++;
     }
-  } catch (e) { console.warn('pārāyaṇam stopped by an error', e && e.message, e && e.stack); }
+  } catch (e) { console.warn('pārāyaṇam stopped by an error', e && e.message, e && e.stack); DB.parErr = { ts: Date.now(), msg: String(e && e.message), stack: String(e && e.stack).slice(0, 600) }; save(); if (Y) Y.err = e && e.message; }
   await yEnd();
 }
 async function yStop() { if (!Y) return; Y.cancel = true; Y.cancelledByUser = true; if (Y.playing) Y.playing.stop(); }
@@ -3978,6 +3979,7 @@ async function yEnd() {
   if (!Y) return; const R = Y; R.cancel = true; if (R.playing) R.playing.stop(); if (mic) mic.sink = null;
   yHint('Finishing the scores…'); await R.q;
   if (R.spuSeen.length >= 3) { const v = R.spuSeen.slice().sort((a, b) => a - b); DB.settings.parSpu = +v[Math.floor(v.length / 2)].toFixed(3); }
+  if (DB.par) DB.par.live = false; save();
   Y = null; yNow(null); $('#yCard').classList.remove('running'); $('#yStop').disabled = true; ['#yChap', '#yFrom', '#yTo', '#yMode', '#yFirst'].forEach(s => $(s).disabled = false);
   const C = YC, done = C.lines.filter(L => L.st === 'heard' || L.st === 'scored' || L.st === 'teacher').length;
   if (R.line >= C.lines.length - 1 && !R.cancelledByUser) DB.par = null;
@@ -3995,7 +3997,8 @@ async function yEnd() {
   }
   if (DB.sessions.length > 3000) DB.sessions.splice(0, DB.sessions.length - 3000);
   save(); yRenderPick();
-  if (!rows.length) { yHint(done ? 'Stopped.' : 'Stopped. Nothing was scored.'); return; }
+  if (R.err) { yHint(`Stopped by a fault in the app (${R.err}). Tap ▶ Resume to carry on; please tell Claude what it says.`); if (!rows.length) return; }
+  else if (!rows.length) { yHint(done ? 'Stopped.' : 'Stopped. Nothing was scored.'); return; }
   const all = rows.reduce((p, r) => p + r.sc.overall, 0) / rows.length, weak = rows.slice().sort((a, b) => a.sc.overall - b.sc.overall).slice(0, Math.min(5, rows.length));
   const angAvg = g => { const v = rows.map(r => r.sc[g]).filter(x => x != null); return v.length ? Math.round(v.reduce((p, q) => p + q, 0) / v.length) : null; };
   const lowest = ANG.filter(g => angAvg(g) != null).sort((a, b) => angAvg(a) - angAvg(b))[0];
@@ -4019,6 +4022,8 @@ window.__yLineAudio = async l => { const L = YC.lines[l], R = await loadRef(YC.l
 tempoEl.value = DB.settings.spu; tempoEl.oninput(); showRate(); $('#optTone').checked = DB.settings.tone; $('#optIast').checked = DB.settings.iast; $('#optDrone').checked = false;
 if (!navigator.mediaDevices?.getUserMedia) micError({ message: 'nomic' });
 loadPassage(); drawLoop();
+// a pārāyaṇam that was running when the page restarted (a tablet short of memory can restart a page): reopen it where it stopped
+if (DB.par && DB.par.live) { DB.par.live = false; save(); if (DB.par.mode) $('#yMode').value = DB.par.mode; if (DB.par.first) $('#yFirst').value = DB.par.first; show('parayana'); yHint(`The page restarted during your pārāyaṇam (the tablet may have run short of memory). Tap ▶ Resume to carry on from line ${DB.par.line + 1}.`); }
 }
 
 // offline: on the website, a service worker keeps a copy of the app so it opens with no network (plane, no signal)
