@@ -1,5 +1,5 @@
 // Svara Śikṣā offline support. The app is one HTML file; keep a copy so it opens with no network.
-// Pages: network first (so every update arrives when online), cached copy when offline.
+// Pages: network first (always re-checked with the server, so every update arrives on the next open), cached copy when offline.
 // Fonts: cached the first time they load. The practice-log sync (script.google.com) is never cached;
 // the app queues it and sends it when the network is back.
 const CACHE = 'svara-v1';
@@ -10,7 +10,7 @@ self.addEventListener('fetch', e => {
   const r = e.request, u = new URL(r.url);
   if (r.method !== 'GET') return;
   if (u.origin === location.origin) {
-    e.respondWith(fetch(r).then(res => { if (res.ok) { const cp = res.clone(); caches.open(CACHE).then(c => c.put(r, cp)); } return res; })
+    e.respondWith(fetch(r, { cache: 'no-cache' }).then(res => { if (res.ok) { const cp = res.clone(); caches.open(CACHE).then(c => c.put(r, cp)); } return res; })
       .catch(() => caches.match(r, { ignoreSearch: true }).then(m => m || caches.match('./index.html'))));
   } else if (/fonts\.(googleapis|gstatic)\.com$/.test(u.hostname)) {
     e.respondWith(caches.open(CACHE).then(c => c.match(r).then(m => { const f = fetch(r).then(res => { if (res.ok || res.type === 'opaque') c.put(r, res.clone()); return res; }).catch(() => m); return m || f; })));
