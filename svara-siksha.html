@@ -146,8 +146,8 @@ label.tg{display:inline-flex;gap:6px;align-items:center;min-height:44px;padding:
 #adh .sa{font-size:19px;line-height:1.7;overflow-wrap:anywhere}#adh .en{font-size:15.5px;line-height:1.55;margin-top:4px}
 #adh .lbl{font:600 12px Hind,sans-serif;letter-spacing:.04em;text-transform:uppercase;color:var(--mute);margin-top:8px}
 #adh .mantra{font-size:21px;color:var(--ink);background:light-dark(#fbfaf6,#1d1c19);border-radius:10px;padding:6px 10px}
-#adh section{scroll-margin-top:44px;padding-top:6px}#adh h3{margin:22px 0 6px;font-size:17px;border-bottom:1px solid var(--line);padding-bottom:4px}
-#adh h3+.blk{border-top:0}#adh .an{padding:5px 0}#adh .wg{margin:12px 0 16px}#adh .ww{display:grid;grid-template-columns:minmax(6.2em,34%) 1fr;margin:4px 0 0}
+#adh .sec{scroll-margin-top:52px;border-top:1px solid var(--line)}#adh .sec[open]{padding-bottom:10px}#adh .sec summary{display:flex;align-items:center;gap:10px;min-height:48px;cursor:pointer;list-style:none}#adh .sec summary::-webkit-details-marker{display:none}#adh .sec summary::before{content:"";flex:none;width:7px;height:7px;border:solid var(--mute);border-width:0 2px 2px 0;transform:rotate(-45deg);margin:0 3px}#adh .sec[open] summary::before{transform:rotate(45deg)}#adh h3{margin:0;font-size:17px}
+#adh summary+.blk{border-top:0}#adh .an{padding:5px 0}#adh .wg{margin:12px 0 16px}#adh .ww{display:grid;grid-template-columns:minmax(6.2em,34%) 1fr;margin:4px 0 0}
 #adh .ww dt,#adh .ww dd{margin:0;padding:6px 6px;border-top:1px solid var(--line);line-height:1.5}#adh .ww dt{font-size:18.5px;overflow-wrap:anywhere}#adh .ww dt:first-of-type,#adh .ww dt:first-of-type+dd{border-top:0}
 #adh .ww .gl{font-size:16.5px;color:var(--mute);overflow-wrap:anywhere}#adh .ww .we{font-size:15.5px}#adh .ww dd div+div{margin-top:4px}
 #adh .ww .gr{font-size:14px;color:var(--mute);line-height:1.45}
@@ -2441,11 +2441,16 @@ function renderAdh() {
     ['notes', 'Interpretation', 'Interpretation, from the commentators only', ((A.insights || []).map(pair).join('') || '<p class="note">None for this daśinī.</p>') + '<p class="note">Only what the commentators themselves say.</p>'],
     ['prayoga', 'Prayoga', 'Prayoga', `<ol>${(A.prayoga || []).map(x => `<li class="en" style="margin:6px 0">${esc(x)}</li>`).join('')}</ol><p class="note">Taken only from the Kalpa rules the commentators quote and from their own words.</p>`]
   ].filter(Boolean);
+  const open = DB.settings.adhOpen = Object.assign({ anvaya: true, meaning: true }, DB.settings.adhOpen);
   box.innerHTML = `<div class="card"><h2 style="margin-top:0">Adhyayana · <span class="dev">${esc(B ? B.title : adhId)}</span></h2>
     ${B ? `<div class="mula dev">${mn(B.text)}</div>` : ''}
-    <div class="tabs" role="navigation" aria-label="Parts of this page">${S.map(([k, l]) => `<button data-t="${k}">${l}</button>`).join('')}</div>
-    ${S.map(([k, , h, body]) => `<section id="adh-${k}"><h3>${h}</h3>${body}</section>`).join('')}<div class="src">${esc(ADH.note)}</div></div>`;
-  $$('#adh .tabs button').forEach(b => b.onclick = () => $('#adh-' + b.dataset.t).scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' }));
+    <div class="tabs" role="navigation" aria-label="Parts of this page"><button data-all="1">${S.every(([k]) => open[k]) ? 'Close all' : 'Open all'}</button>${S.map(([k, l]) => `<button data-t="${k}">${l}</button>`).join('')}</div>
+    ${S.map(([k, , h, body]) => `<details class="sec" id="adh-${k}" data-k="${k}"${open[k] ? ' open' : ''}><summary><h3>${h}</h3></summary>${body}</details>`).join('')}<div class="src">${esc(ADH.note)}</div></div>`.replace(/ ([।॥])/g, '\u00a0$1');
+  const secs = $$('#adh details.sec'), all = $('#adh [data-all]');
+  const lab = () => { all.textContent = secs.every(d => d.open) ? 'Close all' : 'Open all'; };
+  secs.forEach(d => d.ontoggle = () => { if (!!open[d.dataset.k] === d.open) return; open[d.dataset.k] = d.open; save(); lab(); });
+  all.onclick = () => { const v = !secs.every(d => d.open); secs.forEach(d => { d.open = v; }); };
+  $$('#adh [data-t]').forEach(b => b.onclick = () => { const d = $('#adh-' + b.dataset.t); d.open = true; requestAnimationFrame(() => d.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' })); });
 }
 $('#aPick').onchange = e => { adhId = e.target.value; renderAdh(); };
 $('#aPrev').onclick = () => { const k = ADHK(), i = k.indexOf(adhId); if (i > 0) { adhId = k[i - 1]; renderAdh(); } };
