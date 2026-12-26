@@ -736,6 +736,93 @@ const Core = (() => {
     return { seg, tpu, a0, a1 };
   }
 
+
+  // ---------- where each sentence of the teacher's recording begins and ends ----------
+  // The alignment above places every syllable by pitch and length, but the end of a sentence can land a little inside the next one.
+  // Here the pauses that are really in the recording are found first; then the way of sharing them out among the sentences is chosen
+  // that fits the text best (every sentence is aligned on its own between two pauses). opt.edge: the passage opens or closes a
+  // praśna, so speech before the first or after the last sentence (a title, "iti prathamāṣṭake …") may be left out.
+  // Returns { seg, on: { firstSyllable: frame }, off: { lastSyllable: frame } }: voice onset and end of each sentence.
+  function stops(F, P, seg, opt) {
+    const settle = (G, sg) => { let q = stops1(G, P, sg, opt); for (let n = 0; q && n < 4; n++) { const z = stops1(G, P, q.seg, opt); if (!z || z.cost >= q.cost - 0.5) break; q = z; } return q; };
+    let best = settle(F, seg); if (!opt || !opt.edge) return best;
+    // closing or opening words that are not in the text: try the recording without its last (first) stretches, each at a price
+    const sp = F.speech, tot = sp.reduce((p, q) => p + q, 0), gs = []; let st = -1, seen = 0;
+    for (let f = 0; f < F.n; f++) { if (!sp[f]) { if (st < 0) st = f; } else { if (st > 0 && f - st >= 18 && seen) gs.push([st, f, seen]); st = -1; seen++; } }
+    const cutE = opt.edge !== 'first' ? gs.filter(g => tot - g[2] < Math.max(900, tot * 0.3)).slice(-14) : [], cutS = opt.edge !== 'last' ? gs.filter(g => g[2] < Math.max(900, tot * 0.3)).slice(0, 14) : [];
+    // a first guess for such a cut: the voice in what is left, shared out by mātrās
+    const csp = new Int32Array(F.n + 1); for (let f = 0; f < F.n; f++) csp[f + 1] = csp[f] + sp[f];
+    const totU = P.syl.reduce((p, y) => p + y.units, 0);
+    const even = (a, b) => { const v0 = csp[a], v = csp[b] - v0; let u = 0, f = a; const at = q => { while (f < b && csp[f] - v0 < q) f++; return f; }; return P.syl.map(y => { const s0 = at(v * u / totU); u += y.units; return [s0, at(v * u / totU)]; }); };
+    const part = (a, b) => { const s2 = sp.slice(); s2.fill(0, 0, a); s2.fill(0, b); const v2 = F.voiced.slice(); v2.fill(0, 0, a); v2.fill(0, b); return Object.assign({}, F, { speech: s2, voiced: v2 }); };
+    for (const [a, b, lost] of [...cutE.map(g => [0, g[0], tot - g[2]]), ...cutS.map(g => [g[1], F.n, g[2]])]) {
+      const G = part(a, b), A = { seg: even(a, b) };
+      const q = settle(G, A.seg); if (!q) continue; q.cost += (opt.lost0 ?? 35) + (opt.lost ?? 0.55) * lost; if (!best || q.cost < best.cost) best = q; }
+    return best;
+  }
+  function stops1(F, P, seg, opt) {
+    const S = P.syl, N = S.length, sent = []; let a = 0; for (let k = 0; k < N; k++) if (S[k].pauseAfter || k === N - 1) { sent.push([a, k]); a = k + 1; }
+    const M = sent.length, U = sent.map(([i, j]) => { let u = 0; for (let k = i; k <= j; k++) u += S[k].units; return u; });
+    let f0 = 0, f1 = F.n; while (f0 < f1 && !F.speech[f0]) f0++; while (f1 > f0 && !F.speech[f1 - 1]) f1--; if (f1 - f0 < N * 3) return null;
+    const gaps = []; { let st = -1; for (let f = f0; f <= f1; f++) { const q = f < f1 && !F.speech[f]; if (q) { if (st < 0) st = f; } else if (st >= 0) { if (f - st >= 9) gaps.push([st, f]); st = -1; } } }
+    const spc = new Int32Array(F.n + 1); for (let f = 0; f < F.n; f++) spc[f + 1] = spc[f] + F.speech[f];
+    // the pace, from the first alignment: frames of voice per mātrā unit
+    const tpu = Math.max(2, median(sent.map(([i, j], q) => (spc[seg[j][1]] - spc[seg[i][0]]) / U[q])));
+    // candidates for the end of sentence j: [voice end, next onset, price]
+    const cand = [];
+    for (let j = 0; j < M; j++) {
+      const at = seg[sent[j][1]][1], win = Math.max(90, 0.55 * tpu * Math.min(U[j], U[Math.min(M - 1, j + 1)]));
+      if (j === M - 1) { const c = [[f1, F.n, 0]];
+        cand.push(c); continue; }
+      const c = gaps.filter(g => g[1] > at - win && g[0] < at + win).sort((p, q) => (q[1] - q[0]) - (p[1] - p[0])).slice(0, 5).map(g => [g[0], g[1], g[1] - g[0] < 15 ? 8 : 0]);
+      c.push([at, at, 26]);   // chanted on without a pause
+      cand.push(c);
+    }
+    const starts = [[f0, 0]];
+    const memo = new Map();
+    const fit = (j, s, e) => { const key = j * 1e6 + s + e * 1e9; if (memo.has(key)) return memo.get(key);
+      const v = spc[e] - spc[s], r = Math.log(Math.max(1, v) / (U[j] * tpu)); let out = null;
+      if (e - s > 5 && Math.abs(r) < 0.85) { const A = alignIn(F, S.slice(sent[j][0], sent[j][1] + 1), s, e, tpu, opt); if (A) out = { cost: A.cost + 40 * r * r, seg: A.seg }; }
+      memo.set(key, out); return out; };
+    let prev = starts.map(([s, c]) => ({ s, c, path: null }));
+    for (let j = 0; j < M; j++) {
+      const cur = [];
+      for (const [e, nx, pr] of cand[j]) { let best = null; for (const p of prev) { if (e <= p.s) continue; const r = fit(j, p.s, e); if (!r) continue; const c = p.c + r.cost + pr; if (!best || c < best.c) best = { s: nx, c, path: { p: p.path, s: p.s, e, seg: r.seg } }; } if (best) cur.push(best); }
+      if (!cur.length) return null; prev = cur;
+    }
+    const w = prev.reduce((p, q) => q.c < p.c ? q : p), L = []; for (let q = w.path; q; q = q.p) L.unshift(q);
+    const out = [], on = {}, off = {};
+    L.forEach((q, j) => { on[sent[j][0]] = q.s; off[sent[j][1]] = q.e; q.seg.forEach(z => out.push(z)); if (j + 1 < M) out[out.length - 1] = [out[out.length - 1][0], Math.max(q.e, L[j + 1].s - 1)]; });
+    for (let j = 1; j < M; j++) out[sent[j][0]] = [out[sent[j][0] - 1][1], out[sent[j][0]][1]];
+    return { seg: out, on, off, cost: w.c };
+  }
+  // the teacher's recording of one passage: its syllables, its sentences, and the frames where words that are not in the text were cut off
+  function refer(F, P, opt, edge) {
+    const R = score(F, P, opt); if (!R) return { speech: F.speech, seg: null, nas: null };
+    let q = null; try { q = stops(F, P, R.seg, { Lst: opt.Lst, Hst: opt.Hst, edge }); } catch (e) { q = null; }
+    const R2 = q && score(F, P, Object.assign({}, opt, { seg: q.seg })), r = R2 || R, nas = r.res.map(x => [x.nas ?? NaN, x.drop ?? NaN]);
+    if (!R2) return { speech: F.speech, seg: R.seg, nas };
+    const n = P.syl.length - 1; let a = 0, z = 0; for (let f = 0; f < q.on[0] - 20; f++) a += F.speech[f]; for (let f = q.off[n] + 20; f < F.n; f++) z += F.speech[f];
+    return { speech: F.speech, seg: q.seg, nas, on: q.on, off: q.off, cut: edge ? [a > 40 ? q.on[0] : 0, z > 40 ? q.off[n] : 0] : null };
+  }
+  // the alignment of `align`, for a few syllables between two known frames at a known pace, with its cost
+  function alignIn(F, S, a0, a1, tpu, opt) {
+    const N = S.length, T = a1 - a0, INF = 1e18; if (T < N * 2) return null;
+    const tgt = { L: -((opt && opt.Lst) || 1.7), M: 0, H: (opt && opt.Hst) || 1.2 }, pre = {}, spc = new Float64Array(T + 1), bc = new Float32Array(T + 1);
+    for (const l of ['L', 'M', 'H']) { const q = pre[l] = new Float64Array(T + 1); for (let i = 0; i < T; i++) { const f = a0 + i; let e; if (F.voiced[f]) { const d = F.rel[f] - tgt[l]; e = Math.min(d * d, 6.25); } else e = F.speech[f] ? 0.9 : 0.6; q[i + 1] = q[i] + e; } }
+    for (let i = 0; i < T; i++) spc[i + 1] = spc[i] + F.speech[a0 + i];
+    for (let i = 1; i < T; i++) { const f = a0 + i; if (!F.voiced[f] || !F.voiced[f - 1]) continue; let mx = -1e9; for (let j = -4; j <= 4; j++) { const g = f + j; if (g >= 0 && g < F.n && F.db[g] > mx) mx = F.db[g]; } bc[i] = F.db[f] < mx - 2.5 ? 0.3 : 1.2; }
+    let prev = new Float64Array(T + 1).fill(INF); prev[0] = 0; const back = [];
+    for (let k = 0; k < N; k++) {
+      const L = S[k].units * tpu, lo = Math.max(1, Math.floor(0.3 * L)), hi = Math.ceil(3.2 * L) + 45, cur = new Float64Array(T + 1).fill(INF), bk = new Int32Array(T + 1), Q = pre[S[k].svara], w = 2.2 * Math.sqrt(L), lL = Math.log(L);
+      for (let e = lo; e <= T; e++) { let best = INF, bl = 0; for (let len = lo, h = Math.min(hi, e); len <= h; len++) { const s = e - len, p = prev[s]; if (p >= INF) continue; const r = LOGT[Math.max(1, spc[e] - spc[s])] - lL, c = p + Q[e] - Q[s] + w * r * r + (k ? bc[s] : 0); if (c < best) { best = c; bl = len; } } cur[e] = best; bk[e] = bl; }
+      back.push(bk); prev = cur;
+    }
+    if (prev[T] >= INF) return null; const seg = new Array(N); let e = T; for (let k = N - 1; k >= 0; k--) { const l = back[k][e]; seg[k] = [a0 + e - l, a0 + e]; e -= l; }
+    return { cost: prev[T], seg };
+  }
+  const LOGT = Float64Array.from({ length: 20000 }, (_, i) => Math.log(i || 1));
+
   // ---------- Scoring ----------
   const STRICT = { gentle: 1.35, standard: 1, strict: 0.75 };
   function score(F, P, opt, refDist) {
@@ -1002,9 +1089,11 @@ const Core = (() => {
   // not by the time taken. A slow or halting take is waited for; a finished one is not.
   let TL = 1, TH = 15;
   function tracker(rx, rn, warp = 1) {
-    const mr0 = mfcc(rx, rn), mr = withDelta(mr0), m = mr.length;
+    const mr0 = mfcc(rx, rn), mr = withDelta(mr0); let m = mr.length;
     { const e = mr0.en, s = e.slice().sort((a, b) => a - b), top = s[Math.floor(s.length * 0.95)]; for (let t = 0; t < m; t++) if (e[t] < top - 28) { mr[t] = new Float32Array(25); mr[t][24] = 7; } }
-    const tail = []; let buf = new Float32Array(0), P = null, i = 0, top = -1e9, prog = 0, hist = [], fit = 0, pos = 0;
+    // the silence after the teacher's last word is no part of the words: a pause of yours must not be taken for it
+    while (m > 30 && mr[m - 1][24] > 0) m--;
+    const tail = []; let buf = new Float32Array(0), P = null, i = 0, top = -1e9, prog = 0, hist = [], fit = 0, pos = 0, lastV = 0;
     const mean = new Float64Array(12), sq = new Float64Array(12); let cnt = 0;
     const fb = mel(warp), re = new Float64Array(512), im = new Float64Array(512), L = 400;
     let kap = 0; { for (let t = 0; t < 300; t++) kap += Math.sqrt(mr[(t * 7919) % m].reduce((s, v, q) => s + (v - mr[(t * 104729 + 13) % m][q]) ** 2, 0)); kap = 0.75 * kap / 300; }
@@ -1039,6 +1128,8 @@ const Core = (() => {
       P = C; i++;
       // the place in the teacher's recording that best explains everything heard so far
       let bj = 0, bv = 1e30; for (let j = 0; j < m; j++) { const z = C[j] / (i + j + 1); if (z < bv) { bv = z; bj = j; } } fit = bv / kap;
+      // while you are silent no new words are being said: the place cannot move on past the last word heard
+      if (!sil) lastV = bj; else bj = Math.min(bj, lastV);
       hist.push(bj); if (hist.length > TH) hist.shift();
       const med = hist.slice().sort((a, b) => a - b)[hist.length >> 1];
       // the place may move ahead at most twice as fast as the teacher chanted (a sudden leap to the end is a lost track, not speed)
@@ -1291,7 +1382,7 @@ const Core = (() => {
     virama: ['विरामः', 'Virāma', 'Final consonants sounded, no added vowel'],
     sandhi: ['सन्धिः', 'Sandhi', 'Visarga as h’ / f’, joined words unbroken, doubled consonants held'],
   };
-  return { TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
+  return { TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 
@@ -1628,6 +1719,93 @@ const Core = (() => {
     return { seg, tpu, a0, a1 };
   }
 
+
+  // ---------- where each sentence of the teacher's recording begins and ends ----------
+  // The alignment above places every syllable by pitch and length, but the end of a sentence can land a little inside the next one.
+  // Here the pauses that are really in the recording are found first; then the way of sharing them out among the sentences is chosen
+  // that fits the text best (every sentence is aligned on its own between two pauses). opt.edge: the passage opens or closes a
+  // praśna, so speech before the first or after the last sentence (a title, "iti prathamāṣṭake …") may be left out.
+  // Returns { seg, on: { firstSyllable: frame }, off: { lastSyllable: frame } }: voice onset and end of each sentence.
+  function stops(F, P, seg, opt) {
+    const settle = (G, sg) => { let q = stops1(G, P, sg, opt); for (let n = 0; q && n < 4; n++) { const z = stops1(G, P, q.seg, opt); if (!z || z.cost >= q.cost - 0.5) break; q = z; } return q; };
+    let best = settle(F, seg); if (!opt || !opt.edge) return best;
+    // closing or opening words that are not in the text: try the recording without its last (first) stretches, each at a price
+    const sp = F.speech, tot = sp.reduce((p, q) => p + q, 0), gs = []; let st = -1, seen = 0;
+    for (let f = 0; f < F.n; f++) { if (!sp[f]) { if (st < 0) st = f; } else { if (st > 0 && f - st >= 18 && seen) gs.push([st, f, seen]); st = -1; seen++; } }
+    const cutE = opt.edge !== 'first' ? gs.filter(g => tot - g[2] < Math.max(900, tot * 0.3)).slice(-14) : [], cutS = opt.edge !== 'last' ? gs.filter(g => g[2] < Math.max(900, tot * 0.3)).slice(0, 14) : [];
+    // a first guess for such a cut: the voice in what is left, shared out by mātrās
+    const csp = new Int32Array(F.n + 1); for (let f = 0; f < F.n; f++) csp[f + 1] = csp[f] + sp[f];
+    const totU = P.syl.reduce((p, y) => p + y.units, 0);
+    const even = (a, b) => { const v0 = csp[a], v = csp[b] - v0; let u = 0, f = a; const at = q => { while (f < b && csp[f] - v0 < q) f++; return f; }; return P.syl.map(y => { const s0 = at(v * u / totU); u += y.units; return [s0, at(v * u / totU)]; }); };
+    const part = (a, b) => { const s2 = sp.slice(); s2.fill(0, 0, a); s2.fill(0, b); const v2 = F.voiced.slice(); v2.fill(0, 0, a); v2.fill(0, b); return Object.assign({}, F, { speech: s2, voiced: v2 }); };
+    for (const [a, b, lost] of [...cutE.map(g => [0, g[0], tot - g[2]]), ...cutS.map(g => [g[1], F.n, g[2]])]) {
+      const G = part(a, b), A = { seg: even(a, b) };
+      const q = settle(G, A.seg); if (!q) continue; q.cost += (opt.lost0 ?? 35) + (opt.lost ?? 0.55) * lost; if (!best || q.cost < best.cost) best = q; }
+    return best;
+  }
+  function stops1(F, P, seg, opt) {
+    const S = P.syl, N = S.length, sent = []; let a = 0; for (let k = 0; k < N; k++) if (S[k].pauseAfter || k === N - 1) { sent.push([a, k]); a = k + 1; }
+    const M = sent.length, U = sent.map(([i, j]) => { let u = 0; for (let k = i; k <= j; k++) u += S[k].units; return u; });
+    let f0 = 0, f1 = F.n; while (f0 < f1 && !F.speech[f0]) f0++; while (f1 > f0 && !F.speech[f1 - 1]) f1--; if (f1 - f0 < N * 3) return null;
+    const gaps = []; { let st = -1; for (let f = f0; f <= f1; f++) { const q = f < f1 && !F.speech[f]; if (q) { if (st < 0) st = f; } else if (st >= 0) { if (f - st >= 9) gaps.push([st, f]); st = -1; } } }
+    const spc = new Int32Array(F.n + 1); for (let f = 0; f < F.n; f++) spc[f + 1] = spc[f] + F.speech[f];
+    // the pace, from the first alignment: frames of voice per mātrā unit
+    const tpu = Math.max(2, median(sent.map(([i, j], q) => (spc[seg[j][1]] - spc[seg[i][0]]) / U[q])));
+    // candidates for the end of sentence j: [voice end, next onset, price]
+    const cand = [];
+    for (let j = 0; j < M; j++) {
+      const at = seg[sent[j][1]][1], win = Math.max(90, 0.55 * tpu * Math.min(U[j], U[Math.min(M - 1, j + 1)]));
+      if (j === M - 1) { const c = [[f1, F.n, 0]];
+        cand.push(c); continue; }
+      const c = gaps.filter(g => g[1] > at - win && g[0] < at + win).sort((p, q) => (q[1] - q[0]) - (p[1] - p[0])).slice(0, 5).map(g => [g[0], g[1], g[1] - g[0] < 15 ? 8 : 0]);
+      c.push([at, at, 26]);   // chanted on without a pause
+      cand.push(c);
+    }
+    const starts = [[f0, 0]];
+    const memo = new Map();
+    const fit = (j, s, e) => { const key = j * 1e6 + s + e * 1e9; if (memo.has(key)) return memo.get(key);
+      const v = spc[e] - spc[s], r = Math.log(Math.max(1, v) / (U[j] * tpu)); let out = null;
+      if (e - s > 5 && Math.abs(r) < 0.85) { const A = alignIn(F, S.slice(sent[j][0], sent[j][1] + 1), s, e, tpu, opt); if (A) out = { cost: A.cost + 40 * r * r, seg: A.seg }; }
+      memo.set(key, out); return out; };
+    let prev = starts.map(([s, c]) => ({ s, c, path: null }));
+    for (let j = 0; j < M; j++) {
+      const cur = [];
+      for (const [e, nx, pr] of cand[j]) { let best = null; for (const p of prev) { if (e <= p.s) continue; const r = fit(j, p.s, e); if (!r) continue; const c = p.c + r.cost + pr; if (!best || c < best.c) best = { s: nx, c, path: { p: p.path, s: p.s, e, seg: r.seg } }; } if (best) cur.push(best); }
+      if (!cur.length) return null; prev = cur;
+    }
+    const w = prev.reduce((p, q) => q.c < p.c ? q : p), L = []; for (let q = w.path; q; q = q.p) L.unshift(q);
+    const out = [], on = {}, off = {};
+    L.forEach((q, j) => { on[sent[j][0]] = q.s; off[sent[j][1]] = q.e; q.seg.forEach(z => out.push(z)); if (j + 1 < M) out[out.length - 1] = [out[out.length - 1][0], Math.max(q.e, L[j + 1].s - 1)]; });
+    for (let j = 1; j < M; j++) out[sent[j][0]] = [out[sent[j][0] - 1][1], out[sent[j][0]][1]];
+    return { seg: out, on, off, cost: w.c };
+  }
+  // the teacher's recording of one passage: its syllables, its sentences, and the frames where words that are not in the text were cut off
+  function refer(F, P, opt, edge) {
+    const R = score(F, P, opt); if (!R) return { speech: F.speech, seg: null, nas: null };
+    let q = null; try { q = stops(F, P, R.seg, { Lst: opt.Lst, Hst: opt.Hst, edge }); } catch (e) { q = null; }
+    const R2 = q && score(F, P, Object.assign({}, opt, { seg: q.seg })), r = R2 || R, nas = r.res.map(x => [x.nas ?? NaN, x.drop ?? NaN]);
+    if (!R2) return { speech: F.speech, seg: R.seg, nas };
+    const n = P.syl.length - 1; let a = 0, z = 0; for (let f = 0; f < q.on[0] - 20; f++) a += F.speech[f]; for (let f = q.off[n] + 20; f < F.n; f++) z += F.speech[f];
+    return { speech: F.speech, seg: q.seg, nas, on: q.on, off: q.off, cut: edge ? [a > 40 ? q.on[0] : 0, z > 40 ? q.off[n] : 0] : null };
+  }
+  // the alignment of `align`, for a few syllables between two known frames at a known pace, with its cost
+  function alignIn(F, S, a0, a1, tpu, opt) {
+    const N = S.length, T = a1 - a0, INF = 1e18; if (T < N * 2) return null;
+    const tgt = { L: -((opt && opt.Lst) || 1.7), M: 0, H: (opt && opt.Hst) || 1.2 }, pre = {}, spc = new Float64Array(T + 1), bc = new Float32Array(T + 1);
+    for (const l of ['L', 'M', 'H']) { const q = pre[l] = new Float64Array(T + 1); for (let i = 0; i < T; i++) { const f = a0 + i; let e; if (F.voiced[f]) { const d = F.rel[f] - tgt[l]; e = Math.min(d * d, 6.25); } else e = F.speech[f] ? 0.9 : 0.6; q[i + 1] = q[i] + e; } }
+    for (let i = 0; i < T; i++) spc[i + 1] = spc[i] + F.speech[a0 + i];
+    for (let i = 1; i < T; i++) { const f = a0 + i; if (!F.voiced[f] || !F.voiced[f - 1]) continue; let mx = -1e9; for (let j = -4; j <= 4; j++) { const g = f + j; if (g >= 0 && g < F.n && F.db[g] > mx) mx = F.db[g]; } bc[i] = F.db[f] < mx - 2.5 ? 0.3 : 1.2; }
+    let prev = new Float64Array(T + 1).fill(INF); prev[0] = 0; const back = [];
+    for (let k = 0; k < N; k++) {
+      const L = S[k].units * tpu, lo = Math.max(1, Math.floor(0.3 * L)), hi = Math.ceil(3.2 * L) + 45, cur = new Float64Array(T + 1).fill(INF), bk = new Int32Array(T + 1), Q = pre[S[k].svara], w = 2.2 * Math.sqrt(L), lL = Math.log(L);
+      for (let e = lo; e <= T; e++) { let best = INF, bl = 0; for (let len = lo, h = Math.min(hi, e); len <= h; len++) { const s = e - len, p = prev[s]; if (p >= INF) continue; const r = LOGT[Math.max(1, spc[e] - spc[s])] - lL, c = p + Q[e] - Q[s] + w * r * r + (k ? bc[s] : 0); if (c < best) { best = c; bl = len; } } cur[e] = best; bk[e] = bl; }
+      back.push(bk); prev = cur;
+    }
+    if (prev[T] >= INF) return null; const seg = new Array(N); let e = T; for (let k = N - 1; k >= 0; k--) { const l = back[k][e]; seg[k] = [a0 + e - l, a0 + e]; e -= l; }
+    return { cost: prev[T], seg };
+  }
+  const LOGT = Float64Array.from({ length: 20000 }, (_, i) => Math.log(i || 1));
+
   // ---------- Scoring ----------
   const STRICT = { gentle: 1.35, standard: 1, strict: 0.75 };
   function score(F, P, opt, refDist) {
@@ -1894,9 +2072,11 @@ const Core = (() => {
   // not by the time taken. A slow or halting take is waited for; a finished one is not.
   let TL = 1, TH = 15;
   function tracker(rx, rn, warp = 1) {
-    const mr0 = mfcc(rx, rn), mr = withDelta(mr0), m = mr.length;
+    const mr0 = mfcc(rx, rn), mr = withDelta(mr0); let m = mr.length;
     { const e = mr0.en, s = e.slice().sort((a, b) => a - b), top = s[Math.floor(s.length * 0.95)]; for (let t = 0; t < m; t++) if (e[t] < top - 28) { mr[t] = new Float32Array(25); mr[t][24] = 7; } }
-    const tail = []; let buf = new Float32Array(0), P = null, i = 0, top = -1e9, prog = 0, hist = [], fit = 0, pos = 0;
+    // the silence after the teacher's last word is no part of the words: a pause of yours must not be taken for it
+    while (m > 30 && mr[m - 1][24] > 0) m--;
+    const tail = []; let buf = new Float32Array(0), P = null, i = 0, top = -1e9, prog = 0, hist = [], fit = 0, pos = 0, lastV = 0;
     const mean = new Float64Array(12), sq = new Float64Array(12); let cnt = 0;
     const fb = mel(warp), re = new Float64Array(512), im = new Float64Array(512), L = 400;
     let kap = 0; { for (let t = 0; t < 300; t++) kap += Math.sqrt(mr[(t * 7919) % m].reduce((s, v, q) => s + (v - mr[(t * 104729 + 13) % m][q]) ** 2, 0)); kap = 0.75 * kap / 300; }
@@ -1931,6 +2111,8 @@ const Core = (() => {
       P = C; i++;
       // the place in the teacher's recording that best explains everything heard so far
       let bj = 0, bv = 1e30; for (let j = 0; j < m; j++) { const z = C[j] / (i + j + 1); if (z < bv) { bv = z; bj = j; } } fit = bv / kap;
+      // while you are silent no new words are being said: the place cannot move on past the last word heard
+      if (!sil) lastV = bj; else bj = Math.min(bj, lastV);
       hist.push(bj); if (hist.length > TH) hist.shift();
       const med = hist.slice().sort((a, b) => a - b)[hist.length >> 1];
       // the place may move ahead at most twice as fast as the teacher chanted (a sudden leap to the end is a lost track, not speed)
@@ -2183,7 +2365,7 @@ const Core = (() => {
     virama: ['विरामः', 'Virāma', 'Final consonants sounded, no added vowel'],
     sandhi: ['सन्धिः', 'Sandhi', 'Visarga as h’ / f’, joined words unbroken, doubled consonants held'],
   };
-  return { TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
+  return { TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 </script>
@@ -2530,7 +2712,7 @@ function sliceWav(buf, t0, dur, keep) {
   const ab = new ArrayBuffer(44 + n * 2), v = new DataView(ab), w = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
   w(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
   v.setUint32(24, sr, true); v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); w(36, 'data'); v.setUint32(40, n * 2, true);
-  for (let i = 0; i < n; i++) { let x = 0; for (const c of d) x += c[a + i]; x /= chs; v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true); }
+  for (let i = 0; i < n; i++) { let x = 0; for (const c of d) x += c[a + i]; x /= chs; if (dur !== undefined) { const q = Math.min(i, n - 1 - i) / (0.006 * sr); if (q < 1) x *= q; } v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, x)) * 32767, true); }
   const url = URL.createObjectURL(new Blob([ab], { type: 'audio/wav' })); if (keep) return url;
   if (tUrl) URL.revokeObjectURL(tUrl); tUrl = url; return url;
 }
@@ -2652,7 +2834,7 @@ function runLocal(op, a, prog) {
   if (op === 'long') { const fr = Core.framesProgress(a.x, prog), vh = []; for (let i = 0; i < fr.n; i += 3) if (fr.hz[i] > 0) vh.push(fr.hz[i]);
     const F = Core.features(fr, Core.median(vh) || 150); F.hz = fr.hz; return { x: a.x, R: Core.segmentLong(F, Core.pieces(a.texts), a.texts.length, { from: a.from || 0 }) }; }
   const fr = Core.frames(a.x), hz = [...fr.hz].filter(h => h > 0), F = Core.features(fr, Core.median(hz) || 150);
-  const R = Core.score(F, Core.parse(a.text), Object.assign({}, a.opt, { spec: Core.spec(a.x, fr.n) })); return { speech: F.speech, seg: R ? R.seg : null, nas: R ? R.res.map(r => [r.nas ?? NaN, r.drop ?? NaN]) : null };
+  return Core.refer(F, Core.parse(a.text), Object.assign({}, a.opt, { spec: Core.spec(a.x, fr.n) }), a.edge);
 }
 // One background worker per job type, so a long job (a reference or an import) can never block scoring a take.
 const CW = (() => {
@@ -2676,7 +2858,7 @@ onmessage = e => { const { id, op, a } = e.data; try { let out;
     const F = Core.features(fr, Core.median(vh) || 150); F.hz = fr.hz; const R = Core.segmentLong(F, Core.pieces(a.texts), a.texts.length, { from: a.from || 0 });
     postMessage({ id, out: { x: a.x, R } }, [a.x.buffer]); return; }
   else { const fr = Core.frames(a.x), hz = [...fr.hz].filter(h => h > 0), F = Core.features(fr, Core.median(hz) || 150);
-    const R = Core.score(F, Core.parse(a.text), Object.assign({}, a.opt, { spec: Core.spec(a.x, fr.n) })); out = { speech: F.speech, seg: R ? R.seg : null, nas: R ? R.res.map(r => [r.nas ?? NaN, r.drop ?? NaN]) : null }; }
+    out = Core.refer(F, Core.parse(a.text), Object.assign({}, a.opt, { spec: Core.spec(a.x, fr.n) }), a.edge); }
   postMessage({ id, out }); } catch (err) { postMessage({ id, err: String(err) }); } };`;
   const pools = {}; let n = 0;
   function pool(ch) {
@@ -2701,6 +2883,16 @@ onmessage = e => { const { id, op, a } = e.data; try { let out;
   });
 })();
 let refJob = null;
+// the first and last passage of a praśna may carry words that are not in the text (a title before it, "iti prathamāṣṭake …" after it)
+function refEdge(p) { if (p.refStart || p.refEnd || !p.prap || p.korvai) return null; const L = BUILTIN.filter(b => b.prap === p.prap && !b.korvai), a = L[0] && L[0].id === p.id, b = L.length && L[L.length - 1].id === p.id; return a && b ? 'both' : a ? 'first' : b ? 'last' : null; }
+function keepEdge(p, out, s0, s1) { if (!out || !out.cut) return; const [f0, f1] = out.cut; if (f0) p.refStart = Math.round((s0 + Math.max(0, f0 / 100 - 0.3)) * 10) / 10; if (f1) p.refEnd = Math.round(Math.min(s1, s0 + f1 / 100 + 0.4) * 10) / 10; if (f0 || f1) save(); }
+// the clip for syllables a..b: from the voice's own beginning to its own end, never into the neighbouring sentence → [first, last] frame
+function voiceCut(seg, on, off, a, b) {
+  const s = on[a] ?? seg[a][0], e = off[b] ?? seg[b][1], pe = a > 0 && on[a] != null ? off[a - 1] : null, ns = off[b] != null ? on[b + 1] : null;
+  const lead = pe != null ? Math.max(0, Math.min(6, s - pe - 2)) : on[a] != null ? 6 : 3, tail = off[b] == null ? 5 : ns != null ? Math.max(3, Math.min(20, ns - e - 5)) : 20;
+  return [Math.max(0, s - lead), e + tail];
+}
+const refEnd = b => refBuf._off[b] ?? refSeg[b][1];
 function prepRef() {
   const pass = PASS;
   if (refFor === pass.id && refBuf) return Promise.resolve();
@@ -2716,9 +2908,9 @@ function prepRef() {
       if (PASS === pass) hint(`This reference is ${Math.round(x.length / 16000 / 60)} min long, far longer than this passage. Varṇa checking is off for it. Import whole-section recordings in Library, or set its from/to times.`);
       return;
     }
-    const out = await CW('ref', { x, text: pass.text, opt: { Lst: DB.settings.Lst, Hst: DB.settings.Hst, strict: 'gentle' } }, null, null, { ch: 'ref', timeout: 60000 });
+    const out = await CW('ref', { x, text: pass.text, opt: { Lst: DB.settings.Lst, Hst: DB.settings.Hst, strict: 'gentle' }, edge: refEdge(pass) }, null, null, { ch: 'ref', timeout: 150000 });
     if (PASS !== pass) return;
-    refBuf = buf; refFor = pass.id; refSeg = out.seg; refBuf._nas = out.nas;
+    refBuf = buf; refFor = pass.id; refSeg = out.seg; refBuf._nas = out.nas; refBuf._on = out.on || {}; refBuf._off = out.off || {}; keepEdge(pass, out, s0, s1); if (pass.refEnd || pass.refStart) renderRefRow();
     refBuf._x = x; refBuf._F = { speech: out.speech }; refBuf._s0 = s0;
   })();
   refJob = { id: pass.id, p }; p.finally(() => { if (refJob && refJob.p === p) refJob = null; });
@@ -2738,9 +2930,9 @@ async function playRef(i0, i1) {
   hint('Playing the reference. Press Stop to end.');
   if (!refBuf) return;
   if (!refSeg) { hint('The reference could not be matched to the text, so playing it whole.'); playWhole(); return; }
-  const fs = Core.HOP / Core.SR, a = refSeg[i0][0] * fs, b = refSeg[i1][1] * fs;
-  const items = []; for (let k = i0; k <= i1; k++) items.push({ k: k - i0, t0: refSeg[k][0] * fs - a + 0.05, t1: refSeg[k][1] * fs - a + 0.05 });
-  playTeacher(refBuf._s0 + a - 0.05, b - a + 0.15, items, i0);
+  const fs = Core.HOP / Core.SR, [cs, cd, a] = unitClip(i0, i1);
+  const items = []; for (let k = i0; k <= i1; k++) items.push({ k: k - i0, t0: refSeg[k][0] * fs - a, t1: refSeg[k][1] * fs - a });
+  playTeacher(cs, cd, items, i0);
 }
 $('#bListenRef').onclick = () => { const [a, b] = range || [0, P.syl.length - 1]; playRef(a, b); };
 function playMe(i0, i1) {
@@ -2902,12 +3094,12 @@ async function pauseGate() { if (!ts || !ts.paused) return; const h = $('#liveHi
 $('#tPause').onclick = () => { if (!ts) return; ts.paused = !ts.paused; if (!ts.paused) ts.again = false; syncStop(); if (ts.paused) hint(listening ? 'Will pause when this turn ends…' : 'Pausing…'); };
 $('#tAgain').onclick = () => { if (!ts) return; ts.again = true; ts.paused = false; syncStop(); if (listening) hint('The teacher will play this part again when your turn ends…'); };
 function teachWait(ms) { return new Promise(res => { const t0 = Date.now(), iv = setInterval(() => { if (!ts || ts.cancel || Date.now() - t0 >= ms) { clearInterval(iv); res(); } }, 50); }); }
-function unitClip(a, b) { const fs = Core.HOP / Core.SR, t0 = refSeg[a][0] * fs, t1 = refSeg[b][1] * fs; return [refBuf._s0 + t0 - 0.05, t1 - t0 + 0.12, t0]; }
+function unitClip(a, b) { const fs = Core.HOP / Core.SR, [c0, c1] = voiceCut(refSeg, refBuf._on, refBuf._off, a, b); return [refBuf._s0 + c0 * fs, (c1 - c0) * fs, c0 * fs]; }
 function preloadUnit(U) { if (U && refBuf && refSeg) { const [s, d] = unitClip(U[0], U[1]); preloadClip(refBuf, s, d); } }
 function playUnit(a, b) {
   return new Promise(res => {
     const fs = Core.HOP / Core.SR, [s, d, t0] = unitClip(a, b);
-    const items = []; for (let k = a; k <= b; k++) items.push({ k: k - a, t0: refSeg[k][0] * fs - t0 + 0.05, t1: refSeg[k][1] * fs - t0 + 0.05 });
+    const items = []; for (let k = a; k <= b; k++) items.push({ k: k - a, t0: refSeg[k][0] * fs - t0, t1: refSeg[k][1] * fs - t0 });
     playTeacher(s, d, items, a).then(id => {
       if (!id) { res(); return; }
       const iv = setInterval(() => { if (!playing || playing.id !== id || !ts || ts.cancel) { clearInterval(iv); if (ts && ts.cancel) stopPlay(); res(); } }, 30);
@@ -2934,18 +3126,22 @@ function listenTurn(teacherSec, multi, opt = {}) {
     const pre = [], recent = [], hush = [], onWin = []; let maxDb = -200;
     const pace = Math.min(1.5, Math.max(0.6, ts.pace || 1));
     let f = 0, started = -1, loudRun = 0, quiet = 0, preN = 0, done = false, lastLoud = 0, nuc = 0; const cnt = nucCounter(), nsyl = opt.nsyl || 0;
-    const maxF = Math.round((teacherSec * pace * 1.8 + 3) * 100), maxF2 = Math.round((teacherSec * pace * 2.6 + 6) * 100), expF = teacherSec * pace * 100;
-    const qEnd = opt.repeat ? 45 : multi ? 40 : 35;
+    const expF = teacherSec * pace * 100;
+    const qEnd = opt.repeat ? 40 : multi ? 36 : 30;
+    // while your voice goes on, however slowly, the teacher never comes in; the last limit is only against a noise taken for a voice
+    const hardF = Math.round((teacherSec * pace * 5 + 20) * 100);
+    // a silence with words still to come: long enough to find the next word, then the teacher helps
+    const stallF = Math.round(220 * Math.min(1.2, Math.max(0.9, pace)));
     live.trace = []; live.mode = 'free'; listening = true;
     const finish = ok => {
       if (done) return; done = true; listening = false; mic.sink = null; clearInterval(iv); (window.__ends ||= []).push({ endBy, sp: +spAt.toFixed(2), said: +saidAt.toFixed(2), quiet, pz, kIn, prog: T ? +prog.toFixed(2) : null, frames: f, started, floor: Math.round(floor), maxDb: Math.round(maxDb), preN, ctx: c.state, ms: Date.now() - t0 });
       // what was recorded before you began (the teacher's echo, the room) is left out of the take
       if (trimAt > 0) { let k = trimAt; while (k > 0 && chunks.length > 1 && chunks[0].length <= k) { k -= chunks[0].length; chunks.shift(); } if (k > 0 && chunks.length) chunks[0] = chunks[0].subarray(k); }
-      if (ok && started >= 0 && (endBy === 'gap' || spAt >= 0.95)) learnNuc(nuc, nsyl);
-      if (ok && started >= 0 && (endBy === 'gap' || ((endBy === 'quiet' || endBy === 'words' || endBy === 'syl') && (spAt >= 0.95 || (!nsyl && saidAt >= 0.95))))) { const r = (lastLoud - started) / Math.max(60, teacherSec * 100); if (r > 0.55 && r < 2) ts.pace = ts.pace ? ts.pace * 0.6 + r * 0.4 : r; }
-      res(ok ? { chunks, sr } : null);
+      if (ok && !stalled && started >= 0 && (endBy === 'gap' || spAt >= 0.95)) learnNuc(nuc, nsyl);
+      if (ok && !stalled && started >= 0 && (endBy === 'gap' || ((endBy === 'quiet' || endBy === 'words' || endBy === 'syl') && (spAt >= 0.95 || (!nsyl && saidAt >= 0.95))))) { const r = (lastLoud - started) / Math.max(60, teacherSec * 100); if (r > 0.55 && r < 2) ts.pace = ts.pace ? ts.pace * 0.6 + r * 0.4 : r; }
+      res(ok ? { chunks, sr, stalled } : null);
     };
-    let endBy = '', saidAt = 0, spAt = 0, pz = 0, lastResume = 0; const kIn = opt.kIn || 0;
+    let stalled = false, endBy = '', saidAt = 0, spAt = 0, pz = 0, lastResume = 0; const kIn = opt.kIn || 0;
     // where you are in the words (followed against the teacher's recording of this part), when that recording is at hand
     let T = null; try { if (opt.track && opt.track.n > 30) T = Core.tracker(opt.track.rx, opt.track.n, DB.settings.warp || 1); } catch (e) { T = null; }
     const ring = []; let fed = false, rawN = 0, trimAt = 0, prog = 0;
@@ -2985,19 +3181,19 @@ function listenTurn(teacherSec, multi, opt = {}) {
         const d = kIn >= 2 ? 0.92 : 0;
         if (T) {
           // the words decide: a short pause ends the turn once you have reached the last words; while words remain, you may stop
-          // to think for up to 4.5 s. Only if the following fails (far past the time, words still 'missing') does the clock decide.
+          // to think for about 2 s. Only if the following fails (far past the time, words still 'missing') does the clock decide.
           prog = T.prog;
-          if ((quiet >= qEnd && prog >= 0.9 && said >= 0.85) || (quiet >= 80 && prog >= 0.88 && said >= 0.75)) { endBy = 'words'; saidAt = said; spAt = sp; finish(true); }
+          if ((quiet >= qEnd && prog >= 0.9 && said >= 0.85 && sp >= 0.6) || (quiet >= 45 && prog >= 0.95 && said >= 0.6 && sp >= 0.85) || (quiet >= 80 && prog >= 0.88 && said >= 0.75)) { endBy = 'words'; saidAt = said; spAt = sp; finish(true); }
           // the following can fall behind (a reference whose sentences are not where the text puts them, a very different voice):
           // when every syllable of the turn has been heard and the time agrees, a short pause still ends it, as before the following existed
-          else if (nsyl && allIn && quiet >= qEnd + 10 && sp >= s1 + 0.05 && said >= Math.max(prog >= 0.7 ? 0.62 : 0.75, d)) { endBy = 'syl'; saidAt = said; spAt = sp; finish(true); }
-          else if (quiet >= (prog >= 0.85 && said >= 0.75 ? (multi ? 140 : 120) : said >= 1.4 ? 220 : 450)) { endBy = 'gap'; saidAt = said; spAt = sp; finish(true); }
-          else if (f - started > (prog >= 0.85 ? maxF : maxF2)) { endBy = 'long'; finish(true); }
+          else if (nsyl && allIn && quiet >= (prog >= 0.8 ? qEnd + 10 : 160) && sp >= s1 + 0.05 && said >= Math.max(prog >= 0.7 ? 0.62 : 0.75, d)) { endBy = 'syl'; saidAt = said; spAt = sp; finish(true); }
+          else if (quiet >= (prog >= 0.85 && said >= 0.75 && sp >= 0.8 ? (multi ? 140 : 120) : allIn && sp >= 0.8 && said >= 0.85 ? 150 : stallF)) { endBy = 'gap'; stalled = prog < 0.75 && sp < 0.85; saidAt = said; spAt = sp; finish(true); }
+          else if (f - started > hardF) { endBy = 'long'; finish(true); }
           return;
         }
         if (allIn && ((quiet >= qEnd && sp >= s1 && said >= Math.max(0.7, d)) || (quiet >= 22 && sp >= 1.15 && said >= Math.max(0.9, d)) || (quiet >= 55 && sp >= 0.8 && said >= Math.max(0.8, d)) || (quiet >= 80 && ((sp >= 0.9 && said >= d) || said >= 1.1)))) { endBy = 'quiet'; saidAt = said; spAt = sp; finish(true); }
         else if (quiet >= (!allIn || (d && said < 0.75) ? 220 : multi ? 140 : 120)) { endBy = 'gap'; saidAt = said; spAt = sp; finish(true); }
-        else if (f - started > maxF) { endBy = 'long'; finish(true); }
+        else if (f - started > hardF) { endBy = 'long'; finish(true); }
       }
     });
     mic.sink = ch => { chunks.push(Float32Array.from(ch)); rawN += ch.length; const r = Core.resample(ch, sr), was = started; stream(r);
@@ -3044,21 +3240,23 @@ async function startTeach() {
     const cap = await listenTurn((refSeg[b][1] / 100 - refSeg[a][0] / 100) / refRate(), multi, { repeat, second: repeat === false, nsyl: b - a + 1, soft: P.syl.slice(a, b + 1).some(x => x.soft), track: { rx: refBuf._x.subarray(refSeg[a][0] * Core.HOP, refSeg[b][1] * Core.HOP + 800), n: refSeg[b][1] - refSeg[a][0] }, kIn: (() => { let k = 0; for (let j = a; j < b; j++) if (P.syl[j].pauseAfter) k++; return k; })() });
     markTurn(null);
     if (!cap) { if (ts && !ts.cancel) hint('No voice heard. Moving on.'); return null; }
-    const entry = { a, b, label, R: null, buf: null, who: 'you' }; ts.results.push(entry); renderTeach();
+    const entry = { a, b, label, R: null, buf: null, who: 'you', stalled: cap.stalled }; ts.results.push(entry); renderTeach();
     (window.__tl ||= []).push({ a, b, label, sec: +(cap.chunks.reduce((p, q) => p + q.length, 0) / cap.sr).toFixed(2), pace: +(ts.pace || 0).toFixed(2) });
-    { const ra = refSeg[a][0], rb = refSeg[b][1]; cap.ref = { rx: refBuf._x.slice(ra * Core.HOP, rb * Core.HOP + 800), n: Math.max(0, rb - ra), nas: refBuf._nas ? refBuf._nas.slice(a, b + 1) : null, seg: refSeg.slice(a, b + 1).map(([s, e]) => [s - ra, e - ra]) }; cap.syl = subP(a, b).syl; }
+    { const ra = refSeg[a][0], rb = refSeg[b][1]; cap.ref = { rx: refBuf._x.slice(ra * Core.HOP, rb * Core.HOP + 800), n: Math.max(0, rb - ra), nas: refBuf._nas ? refBuf._nas.slice(a, b + 1) : null, seg: refSeg.slice(a, b + 1).map(([s, e]) => [s - ra, Math.min(e, rb) - ra]) }; cap.syl = subP(a, b).syl; }
     const mine = ts, p = scoreTurn(a, b, cap).then(({ R, buf }) => { entry.R = R; entry.buf = buf; entry.done = true; if (ts === mine || (!ts && PASS.id === mine.pid)) { renderTeach(); paintFromTeach(); } }, () => { entry.done = true; });
     ts.pending.push(p); return entry;
   };
-  const teacher = async (a, b, label) => { if (!ts || ts.cancel) return; hint(label); $('#nowAk').textContent = 'Teacher'; await playUnit(a, b); await teachWait(60); };
+  const teacher = async (a, b, label) => { if (!ts || ts.cancel) return; hint(label); $('#nowAk').textContent = 'Teacher'; await playUnit(a, b); await teachWait(40); };
   if (mode === 'santhai') {
-    const U = makeUnits(i0, i1, $('#tUnit').value); preloadUnit(U[0]);
+    const U = makeUnits(i0, i1, $('#tUnit').value); let help = 0; preloadUnit(U[0]);
     for (let u = 0; u < U.length && ts && !ts.cancel; u++) {
       const [a, b] = U[u];
-      await teacher(a, b, `Teacher: part ${u + 1} of ${U.length}. Listen.`); preloadUnit(U[u + 1]);
-      for (let r = 1; r <= 2 && ts && !ts.cancel; r++) { await turn(a, b, `Your turn: repeat part ${u + 1} (${r} of 2).`, r === 1); await pauseGate(); if (ts && ts.again) break; }
+      await teacher(a, b, help ? `Teacher: part ${u + 1} again, to help you on.` : `Teacher: part ${u + 1} of ${U.length}. Listen.`); preloadUnit(U[u + 1]); let stuck = false;
+      for (let r = 1; r <= 2 && ts && !ts.cancel; r++) { preloadUnit([a, b]); const e = await turn(a, b, `Your turn: repeat part ${u + 1} (${r} of 2).`, r === 1); await pauseGate(); if (ts && ts.again) break;
+        // you stopped before the end of the part: the teacher says it again (twice at most), and you try afresh
+        if (e && e.stalled && help < 2) { stuck = true; break; } }
       // the next part follows at once after your second repetition, unless you paused; ↺ plays this part again
-      if (ts && ts.again) { ts.again = false; u--; }
+      if (ts && ts.again) { ts.again = false; help = 0; u--; } else if (stuck) { help++; u--; } else help = 0;
     }
   } else {
     const U = makeUnits(i0, i1, $('#tUnit').value === '2' ? '2' : '1'), rounds = $('#tSwap').checked ? [true, false] : [true];
@@ -3127,7 +3325,7 @@ function renderTeach(final) {
 }
 // chant together: the teacher's recording plays (headphones) while you chant; the cursor follows the teacher's timing
 async function startTogether(i0, i1) {
-  const c = ctx, sub = subP(i0, i1), fs = Core.HOP / Core.SR, ta = refSeg[i0][0] * fs, tb = refSeg[i1][1] * fs;
+  const c = ctx, sub = subP(i0, i1), fs = Core.HOP / Core.SR, ta = refSeg[i0][0] * fs, tb = refEnd(i1) * fs;
   const rr = refRate(), items = []; for (let k = i0; k <= i1; k++) items.push({ k: k - i0, t0: (refSeg[k][0] * fs - ta + 0.05) / rr, t1: (refSeg[k][1] * fs - ta + 0.05) / rr, svara: P.syl[k].svara });
   const chunks = [], st0 = Core.st(DB.settings.base), acc = sub.syl.map(() => []), done = new Set(), offs = [], noise = [];
   let tStart = c.currentTime + 1.0; const capT0 = c.currentTime; let lastSpeech = capT0;
@@ -3748,14 +3946,15 @@ function loadRef(pass) {
     const s0 = Math.max(0, pass.refStart || 0), s1 = pass.refEnd > s0 ? Math.min(buf.duration, pass.refEnd) : buf.duration;
     const x = Core.resample(buf.getChannelData(0).subarray(Math.floor(s0 * buf.sampleRate), Math.floor(s1 * buf.sampleRate)), buf.sampleRate);
     const units = Core.parse(pass.text).syl.reduce((a, y) => a + y.units, 0); if (x.length / 16000 > (units * 0.3 + 20) * 4) return null;
-    const out = await CW('ref', { x, text: pass.text, opt: { Lst: DB.settings.Lst, Hst: DB.settings.Hst, strict: 'gentle' } }, null, null, { ch: 'yref', timeout: 60000 });
-    return out && out.seg ? { buf, s0, x, seg: out.seg, nas: out.nas } : null;
+    const out = await CW('ref', { x, text: pass.text, opt: { Lst: DB.settings.Lst, Hst: DB.settings.Hst, strict: 'gentle' }, edge: refEdge(pass) }, null, null, { ch: 'yref', timeout: 150000 }); keepEdge(pass, out, s0, s1);
+    return out && out.seg ? { buf, s0, x, seg: out.seg, nas: out.nas, on: out.on || {}, off: out.off || {} } : null;
   })().catch(() => null);
   yRefCache.set(pass.id, p); while (yRefCache.size > 4) yRefCache.delete(yRefCache.keys().next().value);
   return p;
 }
 // the clip for lines la..lb of one passage: [start in the recording, length, start of the first line, lead-in]
-function yClip(R, la, lb) { const C = YC, fs = Core.HOP / Core.SR, L0 = C.lines[la], L1 = C.lines[lb], lead = 0.05, t0 = R.seg[L0.i0][0] * fs, t1 = R.seg[L1.i1][1] * fs; return [R.s0 + t0 - lead, t1 - t0 + 0.12, t0, lead]; }
+function yClip(R, la, lb) { const C = YC, fs = Core.HOP / Core.SR, L0 = C.lines[la], L1 = C.lines[lb], [c0, c1] = voiceCut(R.seg, R.on, R.off, L0.i0, L1.i1), t0 = R.seg[L0.i0][0] * fs; return [R.s0 + c0 * fs, (c1 - c0) * fs, t0, t0 - c0 * fs]; }
+const yLineEnd = (R, k) => R.seg[k][1];
 function yPreload(R, la, lb) { if (R && YC.lines[la] && YC.lines[lb] && YC.lines[la].pi === YC.lines[lb].pi) { const [s, d] = yClip(R, la, lb); preloadClip(R.buf, s, d); } }
 // play lines la..lb of one passage (same pi) from the teacher's recording; the cursor follows the teacher; resolves at the end
 function yPlay(R, la, lb) {
@@ -3812,7 +4011,7 @@ function yScore(la, lb, x, refs) {
     while (Y && Y.mode === 'charcha' && Y.listening) await new Promise(r => setTimeout(r, 120));
     if (!Y) return;
     const { syl, map } = ySyl(la, lb); let ref = null;
-    if (refs && la === lb) { const L = YC.lines[la], R = refs; const a = R.seg[L.i0][0], b = R.seg[L.i1][1]; ref = { rx: R.x.slice(a * Core.HOP, b * Core.HOP + 800), n: Math.max(0, b - a), nas: R.nas ? R.nas.slice(L.i0, L.i1 + 1) : null, seg: R.seg.slice(L.i0, L.i1 + 1).map(([s, e]) => [s - a, e - a]) }; }
+    if (refs && la === lb) { const L = YC.lines[la], R = refs; const a = R.seg[L.i0][0], b = yLineEnd(R, L.i1); ref = { rx: R.x.slice(a * Core.HOP, b * Core.HOP + 800), n: Math.max(0, b - a), nas: R.nas ? R.nas.slice(L.i0, L.i1 + 1) : null, seg: R.seg.slice(L.i0, L.i1 + 1).map(([s, e]) => [s - a, Math.min(e, b) - a]) }; }
     let R = null;
     try { R = await CW('take', { all: x, sr: 16000, base: DB.settings.base, floor: Y.floor, opt: { Lst: DB.settings.Lst, Hst: DB.settings.Hst, strict: DB.settings.strict, par: true }, syl, ref }, null, null, { ch: 'ytake', timeout: 60000 }); } catch (e) { console.warn('yScore failed', e && e.message); R = null; }
     if (R && R.warp) DB.settings.warp = Math.round(((DB.settings.warp || 1) * 0.7 + R.warp * 0.3) * 50) / 50;
@@ -3937,11 +4136,11 @@ function yListenLine(l, R) {
     const nsyl = L.i1 - L.i0 + 1, units = L.units;
     // your own pace, learnt from your earlier lines; to begin with, the teacher's pace as you hear it
     const isV = yVoice();
-    if (!Y.eSpu) Y.eSpu = DB.settings.parSpuMe || (R ? (yClip(R, l, l)[1] - 0.12) / refRate() / units : Y.spu);
+    if (!Y.eSpu) Y.eSpu = DB.settings.parSpuMe || (R ? (R.seg[L.i1][1] - R.seg[L.i0][0]) / 100 / refRate() / units : Y.spu);
     const exp = units * Y.eSpu;
     // where you are in the line, followed against the teacher's recording of it (when there is one): the words reached decide the end
     let T = null, fed = 0, prog = 0, spNow = 0;
-    try { if (R && R.x && R.seg && R.seg[L.i1]) { const a = R.seg[L.i0][0], b = R.seg[L.i1][1]; if (b - a > 30) T = Core.tracker(R.x.subarray(a * Core.HOP, b * Core.HOP + 800), b - a, DB.settings.warp || 1); } } catch (e) { T = null; }
+    try { if (R && R.x && R.seg && R.seg[L.i1]) { const a = R.seg[L.i0][0], b = yLineEnd(R, L.i1); if (b - a > 30) T = Core.tracker(R.x.subarray(a * Core.HOP, b * Core.HOP + 800), b - a, DB.settings.warp || 1); } } catch (e) { T = null; }
     Y.listening = true;
     const fin = ok => { if (done) return; done = true; if (Y) Y.listening = false; M.listeners.delete(fn); clearInterval(iv);
       if (ok && ch && (how === 'gap' || spAt >= 0.95)) { const d = (lastLoud - ch.f0 - 20) / 100, s = d / units; if (s > 0.05 && s < 1) { Y.eSpu = Math.min(Y.eSpu * 1.4, Math.max(Y.eSpu * 0.7, Y.eSpu * 0.5 + s * 0.5)); DB.settings.parSpuMe = Y.eSpu; } learnNuc(nuc, nsyl); }
@@ -3958,19 +4157,19 @@ function yListenLine(l, R) {
       if (T) {
         if (!fed) fed = Math.max(0, ch.f0 - 10);
         if (f - fed >= 5) { T.push(M.slice(fed, f)); fed = f; } prog = T.prog;
-        // a short pause ends the line once its last words are reached; while words remain you may stop for up to 4 s
-        if ((quiet >= 35 && prog >= 0.9 && said >= 0.85) || (quiet >= 80 && prog >= 0.88 && said >= 0.75)) { how = 'words'; spAt = 1; fin(true); }
+        // a short pause ends the line once its last words are reached; while words remain you may stop for about 2 s, then the teacher goes on
+        if ((quiet >= 30 && prog >= 0.9 && said >= 0.85 && sp >= 0.6) || (quiet >= 45 && prog >= 0.95 && said >= 0.6 && sp >= 0.85) || (quiet >= 80 && prog >= 0.88 && said >= 0.75)) { how = 'words'; spAt = 1; fin(true); }
         // if the following falls behind, every syllable heard with the time agreeing still ends the line on a short pause
-        else if (quiet >= 45 && sp >= 0.95 && said >= 0.75) { how = 'syl'; spAt = sp; fin(true); }
-        else if (quiet >= (prog >= 0.85 ? 110 : said >= 1.5 ? 200 : 400)) { how = 'gap'; fin(true); }
-        else if (said > (prog >= 0.85 ? 2.5 : 3.5) + 5 / exp) fin(true);
+        else if (quiet >= (prog >= 0.8 ? 45 : 160) && sp >= 0.95 && said >= 0.75) { how = 'syl'; spAt = sp; fin(true); }
+        else if (quiet >= (prog >= 0.85 && sp >= 0.8 ? 110 : sp >= 0.8 && said >= 0.85 ? 150 : 220)) { how = 'gap'; fin(true); }
+        else if (said > 5 + 20 / exp) fin(true);   // never while you are still chanting, however slowly
         return;
       }
       // finished when the syllables are nearly all heard and a short pause follows, at any pace; a long pause ends it in any case
       // a short pause ends the line only when the syllables and the time agree; one of them alone needs a longer pause
       if ((quiet >= 35 && sp >= 0.9 && said >= 0.7) || (quiet >= 22 && sp >= 1.15 && said >= 0.9) || (quiet >= 55 && sp >= 0.8 && said >= 0.8) || (quiet >= 80 && (sp >= 0.9 || said >= 1.1))) { how = 'quiet'; spAt = sp; fin(true); }
       else if (quiet >= 110) { how = 'gap'; fin(true); }
-      else if (said > 2.5 + 5 / exp) fin(true);
+      else if (said > 5 + 20 / exp) fin(true);
     };
     M.listeners.add(fn);
     const iv = setInterval(() => { if (!Y || Y.cancel || Y.jump != null) fin(false); else if (!ch && Date.now() - t0 > 12000) fin(false); }, 100);
@@ -4076,7 +4275,7 @@ $('#yStop').onclick = yStop;
 $('#yBack').onclick = () => { const l = Math.max(0, (Y ? (Y.shownL ?? Y.line) : (DB.par?.line || 0)) - 1); if (Y) Y.jump = l; else yCur(l); };
 $('#yFwd').onclick = () => { const l = Math.min(YC.lines.length - 1, (Y ? (Y.shownL ?? Y.line) : (DB.par?.line || 0)) + 1); if (Y) Y.jump = l; else yCur(l); };
 window.__yDbg = () => ({ Y: !!Y, line: Y && Y.line, shown: Y && Y.shownL, spu: Y && Y.spu, scored: Y ? Y.scored.length : 0, lines: YC && YC.lines.length, st: YC && YC.lines.map(L => L.st ? L.st[0] : '.').join(''), floor: Y && Y.floor });
-window.__yLineAudio = async l => { const L = YC.lines[l], R = await loadRef(YC.list[L.pi]); if (!R) return null; const fs = Core.HOP / Core.SR, a = Math.floor(R.seg[L.i0][0] * fs * 16000) - 1600, b = Math.floor(R.seg[L.i1][1] * fs * 16000) + 1600;
+window.__yLineAudio = async l => { const L = YC.lines[l], R = await loadRef(YC.list[L.pi]); if (!R) return null; const fs = Core.HOP / Core.SR, a = Math.floor(R.seg[L.i0][0] * fs * 16000) - 1600, b = Math.floor((R.off[L.i1] ?? R.seg[L.i1][1]) * fs * 16000) + 1600;
   const x = R.x.subarray(Math.max(0, a), Math.min(R.x.length, b)), w = wav16(x, 16000), ab = new Uint8Array(await w.arrayBuffer()); let s = ''; for (let i = 0; i < ab.length; i += 8192) s += String.fromCharCode(...ab.subarray(i, i + 8192)); return btoa(s); };
 
 tempoEl.value = DB.settings.spu; tempoEl.oninput(); showRate(); $('#optTone').checked = DB.settings.tone; $('#optIast').checked = DB.settings.iast; $('#optDrone').checked = false;
