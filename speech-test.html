@@ -1,0 +1,1043 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Svara Śikṣā · speech test</title>
+<style>
+:root{--ink:#2b2833;--mute:#6d6878;--line:#e5dff0;--acc:#7a5aa8}
+*{box-sizing:border-box}body{margin:0;color:var(--ink);font:17px/1.55 Hind,system-ui,sans-serif;background:linear-gradient(160deg,#f7f3fc,#f1f7fb 55%,#fdf6f1) fixed}
+main{max-width:760px;margin:auto;padding:20px 16px 60px}h1{font-size:25px;font-weight:500;margin:4px 0}p{margin:6px 0}.m{color:var(--mute);font-size:15px}
+section{background:#ffffffc9;border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin:14px 0}h2{font-size:18px;font-weight:500;color:var(--acc);margin:0 0 6px}
+button,select,.fb{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:12px;padding:10px 16px;min-height:46px;margin:4px 6px 4px 0;display:inline-block;cursor:pointer;max-width:100%}button.p{background:#e9e0f7;border-color:#cdbdea}button:disabled,.fb.off{opacity:.45;pointer-events:none}
+button[aria-pressed=true]{background:#dcecf7;border-color:#a9cbe2}progress{width:100%;height:12px;accent-color:var(--acc)}
+#txt{font-family:'Tiro Devanagari Sanskrit','Noto Serif Devanagari','Noto Sans Devanagari',serif;font-size:25px;line-height:2.1}#txt span{border-radius:6px;padding:4px 0}#txt span.on{background:#f8d9a8}
+audio{width:100%;margin-top:8px}table{border-collapse:collapse;width:100%}td{padding:5px 4px;border-top:1px solid var(--line);vertical-align:top}td:first-child{color:var(--mute);width:46%}[hidden]{display:none!important}.warn{color:#9a3b1e}
+</style></head><body><main>
+<h1>Speech test</h1><p class="m">This page only checks whether this device can run the Sanskrit speech model. It is separate from Svara Śikṣā. Your voice is worked on here, on this device, and is not sent or saved anywhere.</p>
+<p id="crash" class="warn" hidden></p>
+<section><h2>1. Load the model</h2><p class="m">About 200 MB the first time, so use Wi-Fi. It is kept on this device for the next time.</p><button id="load" class="p">Load the model</button> <button id="del" hidden>Remove it from this device</button><progress id="pg" max="1" value="0" hidden></progress><p id="ls"></p></section>
+<section><h2>2. Chant one daśinī</h2><select id="pick" aria-label="Daśinī"></select><div id="txt" lang="sa"></div><button id="rec" class="p" disabled>Start recording</button><label class="fb off" id="fl">Use a recording from this device<input id="file" type="file" accept="audio/*" hidden></label><p class="m">Chant it at your usual pace, without the teacher's voice, then press Stop. A recording should hold only this daśinī.</p><p id="rs" aria-live="polite"></p></section>
+<section id="res" hidden><h2>3. Listen and watch</h2><p>Press play. The highlight should stay on the syllable you hear.</p><button id="mS" aria-pressed="true">Speech model</button><button id="mA" aria-pressed="false">App's present way</button><audio id="au" controls></audio><table id="tb"></table><button id="cp">Copy the result</button> <span id="cs" class="m"></span></section>
+<p class="m">Model: Su-śrotā Sanskrit speech recognition, Apache 2.0 licence, run with ONNX Runtime Web.</p>
+</main>
+<script>
+// ===== Svara Siksha core engine (pure functions; no DOM) =====
+const Core = (() => {
+  // ---------- Text: aksharas, svara, matra ----------
+  const cp = c => c.codePointAt(0);
+  const isCons = c => { const x = cp(c); return (x >= 0x915 && x <= 0x939) || (x >= 0x958 && x <= 0x95F) || (x >= 0x978 && x <= 0x97F); };
+  const isIndepV = c => { const x = cp(c); return (x >= 0x904 && x <= 0x914) || x === 0x960 || x === 0x961; };
+  const isMatra = c => { const x = cp(c); return (x >= 0x93E && x <= 0x94C) || x === 0x962 || x === 0x963 || x === 0x94E || x === 0x94F; };
+  const VIRAMA = '्', NUKTA = '़', AVAGRAHA = 'ऽ', OM = 'ॐ';
+  const MODS = new Set(['ँ', 'ं', 'ः', 'ꣳ', 'ꣴ', 'ᳲ', 'ᳳ', 'ᳵ', 'ᳶ']);
+  const HIGH = new Set(['॑', '᳚', '᳛']);
+  const LOW = new Set(['॒', '᳜']);
+  const isMark = c => { const x = cp(c); return HIGH.has(c) || LOW.has(c) || x === 0x953 || x === 0x954 || (x >= 0x1CD0 && x <= 0x1CF9 && !MODS.has(c)) || (x >= 0xA8E0 && x <= 0xA8F1); };
+  const LONG_M = new Set(['ा', 'ी', 'ू', 'ॄ', 'ॣ', 'े', 'ै', 'ो', 'ौ']);
+  const LONG_V = new Set(['आ', 'ई', 'ऊ', 'ॠ', 'ॡ', 'ए', 'ऐ', 'ओ', 'औ']);
+  const isDigit = c => /[0-9०-९]/.test(c);
+
+  const IAST_C = { 'क': 'k', 'ख': 'kh', 'ग': 'g', 'घ': 'gh', 'ङ': 'ṅ', 'च': 'c', 'छ': 'ch', 'ज': 'j', 'झ': 'jh', 'ञ': 'ñ', 'ट': 'ṭ', 'ठ': 'ṭh', 'ड': 'ḍ', 'ढ': 'ḍh', 'ण': 'ṇ', 'त': 't', 'थ': 'th', 'द': 'd', 'ध': 'dh', 'न': 'n', 'प': 'p', 'फ': 'ph', 'ब': 'b', 'भ': 'bh', 'म': 'm', 'य': 'y', 'र': 'r', 'ल': 'l', 'व': 'v', 'श': 'ś', 'ष': 'ṣ', 'स': 's', 'ह': 'h', 'ळ': 'ḷ' };
+  const IAST_V = { 'अ': 'a', 'आ': 'ā', 'इ': 'i', 'ई': 'ī', 'उ': 'u', 'ऊ': 'ū', 'ऋ': 'ṛ', 'ॠ': 'ṝ', 'ऌ': 'ḷ', 'ॡ': 'ḹ', 'ए': 'e', 'ऐ': 'ai', 'ओ': 'o', 'औ': 'au' };
+  const IAST_M = { '': 'a', 'ा': 'ā', 'ि': 'i', 'ी': 'ī', 'ु': 'u', 'ू': 'ū', 'ृ': 'ṛ', 'ॄ': 'ṝ', 'ॢ': 'ḷ', 'ॣ': 'ḹ', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au' };
+  const IAST_MOD = { 'ं': 'ṃ', 'ँ': 'm̐', 'ः': 'ḥ', 'ꣳ': 'ṃ', 'ꣴ': 'ṃ' };
+  const CLASS = {};
+  'कखगघङह'.split('').forEach(c => CLASS[c] = 'kaṇṭhya (throat/velar)');
+  'चछजझञयश'.split('').forEach(c => CLASS[c] = 'tālavya (palatal)');
+  'टठडढणरष'.split('').forEach(c => CLASS[c] = 'mūrdhanya (retroflex)');
+  'तथदधनलस'.split('').forEach(c => CLASS[c] = 'dantya (dental)');
+  'पफबभम'.split('').forEach(c => CLASS[c] = 'oṣṭhya (labial)');
+  CLASS['व'] = 'dantoṣṭhya (lip–teeth)';
+  const ASP = new Set('खघछझठढथधफभ'.split(''));
+  const VARGA = {}; [['कखगघङ', 'ka'], ['चछजझञ', 'ca'], ['टठडढण', 'ṭa'], ['तथदधन', 'ta'], ['पफबभम', 'pa']].forEach(([s, v]) => s.split('').forEach(ch => VARGA[ch] = v));
+  const VNAS = { ka: 'ङ्', ca: 'ञ्', 'ṭa': 'ण्', ta: 'न्', pa: 'म्' };
+  const UUSHMAN = new Set('शषसहर'.split(''));
+
+  // Split one passage into lines (by ॥) and aksharas.
+  // lines the sampradāya chants softly, under the breath (the Gāyatrī inside TA 1.11): not judged, and a low voice there is still the voice
+  // each: the soft words, found only with their surrounding words (so the same pādas elsewhere, chanted aloud, are untouched)
+  const SOFT = [['वि॒चा॒कश॑च्च॒न्द्रमा॒ नक्ष॑त्रमेति ॥ ', 'तथ् स॑वि॒तुर् वरे᳚ण्यं । भर्गो॑ दे॒वस्य॑ धीमहि'], ['', 'धियो॒ यो नः॑ प्रचो॒दया᳚त्', ' ॥ तथ्स॑वि॒तुर् वृ॑णीमहे']];
+  function parse(text) {
+    let s = (text || '').normalize('NFC').replace(/[‌‍]/g, '');
+    const softR = []; for (const [pre, mid, post = ''] of SOFT) { const q = (pre + mid + post).normalize('NFC'), m = mid.normalize('NFC'), o = pre.normalize('NFC').length; let j = s.indexOf(q); while (j >= 0) { softR.push([j + o, j + o + m.length]); j = s.indexOf(q, j + 1); } }
+    const isSoft = i => softR.some(([a, b]) => i >= a && i < b);
+    const syl = [];   // flat list of aksharas
+    let cur = null, pendingOnset = [], pendingOnsetText = '', wordIdx = 0, lastWasSpace = true;
+    const words = []; // {i0,i1}
+    let ci = 0;
+    const push = a => { a.word = wordIdx; if (softR.length && isSoft(ci)) a.soft = true; syl.push(a); cur = a; lastWasSpace = false; };
+    const closeWord = () => { if (cur && !cur.wordEnd) { cur.wordEnd = true; wordIdx++; } };
+    for (let i = 0; i < s.length;) {
+      const c = s[i]; ci = i;
+      if (/\s/.test(c)) { if (pendingOnset.length && cur) { cur.coda.push(...pendingOnset); cur.t += pendingOnsetText; pendingOnset = []; pendingOnsetText = ''; } closeWord(); lastWasSpace = true; i++; continue; }
+      if (c === '।' || c === '॥' || c === '|') {
+        if (pendingOnset.length && cur) { cur.coda.push(...pendingOnset); cur.t += pendingOnsetText; pendingOnset = []; pendingOnsetText = ''; }
+        let n = 0; while (i < s.length && (s[i] === '।' || s[i] === '॥' || s[i] === '|')) { n += s[i] === '॥' ? 2 : 1; i++; }
+        if (cur) { cur.pauseAfter = Math.max(cur.pauseAfter, n >= 2 ? 2 : 1); closeWord(); }
+        continue;
+      }
+      if (c === '.') {   // VedaVMS period: the consonant before it is closed distinctly (viralam)
+        if (pendingOnset.length && cur) { cur.coda.push(...pendingOnset); cur.t += pendingOnsetText; pendingOnset = []; pendingOnsetText = ''; }
+        if (cur) cur.viralam = true; i++; continue;
+      }
+      if (isDigit(c) || c === '(' || c === ')' || c === '[' || c === ']') {
+        // pluta marker: ३ / 3 (optionally in parentheses) right after an akshara
+        let j = i, buf = '';
+        while (j < s.length && (isDigit(s[j]) || s[j] === '(' || s[j] === ')' || s[j] === '[' || s[j] === ']' || s[j] === '.')) { buf += s[j]; j++; }
+        const digits = buf.replace(/[^0-9०-९]/g, '');
+        if (cur && !lastWasSpace && (digits === '३' || digits === '3' || digits === '४' || digits === '4')) { cur.pluta = true; cur.t += buf; }
+        i = j; continue;
+      }
+      if (c === AVAGRAHA) { if (cur) { cur.t += c; cur.avagrahaAfter = true; } i++; continue; }
+      if (isMark(c)) { if (cur) { cur.t += c; if (!cur.mark) { if (HIGH.has(c)) cur.mark = c === '᳚' ? 'HH' : 'H'; else if (LOW.has(c)) cur.mark = 'L'; } } i++; continue; }
+      if (MODS.has(c)) { if (cur) { cur.t += c; cur.mods += c; } i++; continue; }
+      if (c === OM) { push(mk('ॐ', [], 'ओ', true, wordIdx)); cur.coda.push('म'); i++; continue; }
+      if (isCons(c)) {
+        let cons = c; i++;
+        if (s[i] === NUKTA) { cons += NUKTA; i++; }
+        if (s[i] === VIRAMA) { pendingOnset.push(cons[0]); pendingOnsetText += cons + VIRAMA; i++; continue; }
+        let v = ''; if (i < s.length && isMatra(s[i])) { v = s[i]; i++; }
+        const onset = [...pendingOnset, cons[0]];
+        const a = mk(pendingOnsetText + cons + v, onset, v, LONG_M.has(v), wordIdx);
+        pendingOnset = []; pendingOnsetText = '';
+        push(a); continue;
+      }
+      if (isIndepV(c)) {
+        if (pendingOnset.length && cur) { cur.coda.push(...pendingOnset); cur.t += pendingOnsetText; pendingOnset = []; pendingOnsetText = ''; }
+        push(mk(c, [], c, LONG_V.has(c), wordIdx)); i++; continue;
+      }
+      if (isMatra(c) && cur) { cur.t += c; i++; continue; }  // stray
+      i++; // ignore anything else (latin, punctuation)
+    }
+    if (pendingOnset.length && cur) { cur.coda.push(...pendingOnset); cur.t += pendingOnsetText; }
+    if (cur) { cur.wordEnd = true; if (!cur.pauseAfter) cur.pauseAfter = 2; }
+    // derived properties
+    for (let k = 0; k < syl.length; k++) {
+      const a = syl[k], nx = syl[k + 1];
+      a.svara = a.mark === 'L' ? 'L' : (a.mark === 'H' || a.mark === 'HH') ? 'H' : 'M';
+      a.vm = a.pluta ? 3 : (a.long || a.mark === 'HH') ? 2 : 1;      // vowel matra
+      const closed = a.coda.length > 0 || /[ंःꣳꣴँ]/.test(a.mods) || (nx && nx.onset.length >= 2);
+      a.guru = a.vm >= 2 || closed;
+      a.units = a.vm + (/[ꣳꣴ]/.test(a.mods) ? 1 : closed ? 0.5 : 0);
+      a.iast = iast(a);
+      // pracaya: unmarked syllables after a svarita, until the syllable before the next anudatta
+      a.pracaya = false;
+    }
+    let inPr = false;
+    for (let k = 0; k < syl.length; k++) {
+      const a = syl[k];
+      if (a.svara === 'H') { inPr = true; continue; }
+      if (a.svara === 'L') { inPr = false; continue; }
+      const nx = syl[k + 1];
+      if (inPr && !(nx && nx.svara === 'L')) a.pracaya = true;
+      if (a.pauseAfter) inPr = false;
+    }
+    // junction rules (sandhi sounds and viralam), worked out from the text
+    for (let k = 0; k < syl.length; k++) {
+      const a = syl[k], nx = syl[k + 1]; a.rules = [];
+      const n0 = nx && !a.pauseAfter ? (nx.onset[0] || '') : '';
+      if (a.mods.includes('ः') && n0) {
+        if ('कख'.includes(n0)) a.rules.push({ t: 'jihva', n: n0 });
+        else if ('पफ'.includes(n0)) a.rules.push({ t: 'upadh', n: n0 });
+      }
+      if (a.mods.includes('ं') && n0 && VARGA[n0]) a.rules.push({ t: 'anus_varga', n: n0, nas: VNAS[VARGA[n0]], vg: VARGA[n0] });
+      if (a.viralam && nx) {
+        const cc = a.coda.length ? a.coda[a.coda.length - 1] : (/[ंꣳ]/.test(a.mods) ? 'ं' : '');
+        const nn = nx.onset[0] || nx.v || '';
+        a.rules.push({ t: cc === 'र' && /[शषसहऋ]/.test(nn) ? 'svarabhakti' : 'viralam', c: cc, n: nn });
+      }
+    }
+    // words & lines
+    const wordList = []; syl.forEach((a, k) => { (wordList[a.word] ||= { i0: k, i1: k }).i1 = k; });
+    const lines = []; let l0 = 0;
+    syl.forEach((a, k) => { if (a.pauseAfter === 2 || k === syl.length - 1) { lines.push({ i0: l0, i1: k }); l0 = k + 1; } });
+    syl.forEach((a, k) => a.k = k);
+    return { syl, words: wordList.filter(Boolean), lines };
+  }
+  function mk(t, onset, v, long, word) { return { t, onset, v, long, coda: [], mods: '', mark: null, pauseAfter: 0, wordEnd: false, pluta: false, viralam: false, word }; }
+  function iast(a) {
+    let o = a.onset.map(c => IAST_C[c] || '').join('');
+    o += IAST_V[a.v] !== undefined ? IAST_V[a.v] : (IAST_M[a.v] ?? 'a');
+    if (a.t.startsWith('ॐ')) o = 'o';
+    for (const m of a.mods) o += IAST_MOD[m] || '';
+    o += a.coda.map(c => IAST_C[c] || '').join('');
+    if (a.pluta) o += '³';
+    return o;
+  }
+  const wordText = (P, w) => P.syl.slice(w.i0, w.i1 + 1).map(a => a.t + (a.viralam ? '.' : '')).join('');
+  const wordIast = (P, w) => P.syl.slice(w.i0, w.i1 + 1).map(a => a.iast).join('');
+
+  // Varna hints for one word (Shiksha points generated from the letters)
+  function hints(P, w) {
+    const out = new Map();
+    const add = (k, v) => { if (!out.has(k)) out.set(k, v); };
+    for (let k = w.i0; k <= w.i1; k++) {
+      const a = P.syl[k];
+      const all = [...a.onset, ...a.coda];
+      for (const c of all) {
+        if (c === 'ष') add('ṣ', 'ष ṣa: retroflex sibilant. Curl the tongue tip back. Not श (palatal) or स (dental).');
+        else if (c === 'श') add('ś', 'श śa: palatal sibilant. Tongue flat near the palate, distinct from ष and स.');
+        else if ('टठडढण'.includes(c)) add('ret' + c, `${c}: mūrdhanya. Tongue tip curled back to the roof of the mouth.`);
+        if (ASP.has(c)) add('asp' + c, `${c}: mahāprāṇa. Release with a clear puff of breath.`);
+        if (c === 'व') add('v', 'व va: dantoṣṭhya. Lower lip lightly to the upper teeth, not an English "w".');
+      }
+      if (a.onset.length >= 2) {
+        const cl = a.onset.join('्');
+        if (a.onset[0] === a.onset[1]) add('dbl' + cl, `${a.onset[0]}्${a.onset[1]}: doubled consonant. Hold it so the previous syllable becomes guru.`);
+        else add('cl' + cl, `${cl}: conjunct. Every consonant should be heard; the one before it closes the previous syllable (guru).`);
+        if (a.onset[0] === 'ज' && a.onset[1] === 'ञ') add('jn', 'ज्ञ = ज् + ञ (palatal nasal).');
+      }
+      if (a.v === 'ृ' || a.v === 'ऋ') add('r', 'ऋ ṛ is a single short vowel of one mātrā. Keep it brief.');
+      if (/[ेैोौएऐओऔ]/.test(a.v)) add('eo' + a.v, `${a.t}: e, ai, o and au are always dīrgha (2 mātrās).`);
+      for (const r of a.rules || []) {
+        if (r.t === 'jihva') add('jh' + k, `${a.t} → ${r.n}: the visarga becomes jihvāmūlīya (ẖ). A soft “h’” breathed at the back of the mouth, then ${r.n}.`);
+        if (r.t === 'upadh') add('up' + k, `${a.t} → ${r.n}: the visarga becomes upadhmānīya (ḫ). A soft “f’” breathed between the lips, then ${r.n}.`);
+        if (r.t === 'anus_varga') add('av' + k, `${a.t} → ${r.n}: anusvāra before ${r.vg}-varga is sounded as ${r.nas}.`);
+        if (r.t === 'svarabhakti') add('sb' + k, `${a.t}.${r.n}: the VedaVMS period marks viralam. Sound the र् clearly and separately before ${r.n} (svarabhakti); don’t swallow it.`);
+        if (r.t === 'viralam') add('vr' + k, `${a.t}.${r.n}: the VedaVMS period marks viralam. Close ${r.c} fully, then begin ${r.n}. Don’t run them together.`);
+      }
+      if (a.mods.includes('ः') && !(a.rules || []).some(r => r.t === 'jihva' || r.t === 'upadh')) add('vis', 'ः visarga: release a soft breath that echoes the vowel before it (e.g. वः → va-ḥa). Don’t drop it.');
+      if (a.mods.includes('ꣳ') || a.mods.includes('ꣴ')) add('gum', 'ꣳ: anusvāra before श ष स ह र. In the Taittirīya tradition it is chanted as “gum”.');
+      if (a.pluta) add('pl', `${a.t}: pluta. Hold for 3 mātrās.`);
+      if (a.avagrahaAfter) add('ava', 'ऽ avagraha marks an elided अ. It is not sounded.');
+    }
+    return [...out.values()];
+  }
+
+  // ---------- DSP ----------
+  const SR = 16000, HOP = 160, WIN = 320, TMIN = Math.floor(SR / 500), TMAX = Math.ceil(SR / 65);
+  function resample(x, sr) {
+    if (sr === SR) return Float32Array.from(x);
+    const r = sr / SR, n = Math.floor(x.length / r), y = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const a = i * r, b = a + r; let s = 0, c = 0;
+      for (let j = Math.floor(a); j < b && j < x.length; j++) { s += x[j]; c++; }
+      y[i] = c ? s / c : 0;
+    }
+    return y;
+  }
+  const dbuf = new Float32Array(TMAX + 2);
+  function yinAt(x, off) {
+    const d = dbuf;
+    for (let tau = 1; tau <= TMAX; tau++) {
+      let s = 0; for (let j = 0; j < WIN; j++) { const df = x[off + j] - x[off + j + tau]; s += df * df; }
+      d[tau] = s;
+    }
+    let run = 0; d[0] = 1;
+    for (let tau = 1; tau <= TMAX; tau++) { run += d[tau]; d[tau] = run > 0 ? d[tau] * tau / run : 1; }
+    let best = -1;
+    for (let tau = TMIN; tau <= TMAX; tau++) {
+      if (d[tau] < 0.15) { while (tau + 1 <= TMAX && d[tau + 1] < d[tau]) tau++; best = tau; break; }
+    }
+    if (best < 0) { let m = 9, mi = -1; for (let tau = TMIN; tau <= TMAX; tau++) if (d[tau] < m) { m = d[tau]; mi = tau; } if (m < 0.3) best = mi; else return [0, m]; }
+    let t = best;
+    if (best > 1 && best < TMAX) { const a = d[best - 1], b = d[best], c = d[best + 1], den = a - 2 * b + c; if (den > 0) t = best + 0.5 * (a - c) / den; }
+    return [SR / t, d[best]];
+  }
+  function rmsDb(x, off) { let s = 0; for (let j = 0; j < WIN; j++) { const v = x[off + j] || 0; s += v * v; } return 10 * Math.log10(s / WIN + 1e-10); }
+  // frames from a 16k signal: {hz: Float32Array, db: Float32Array, n}
+  function frames(x) {
+    const n = Math.max(0, Math.floor((x.length - WIN - TMAX - 1) / HOP));
+    const hz = new Float32Array(n), db = new Float32Array(n);
+    for (let f = 0; f < n; f++) { const off = f * HOP; db[f] = rmsDb(x, off); hz[f] = db[f] > -65 ? yinAt(x, off)[0] : 0; }
+    return { hz, db, n };
+  }
+  function framesProgress(x, onProg) {
+    const n = Math.max(0, Math.floor((x.length - WIN - TMAX - 1) / HOP));
+    const hz = new Float32Array(n), db = new Float32Array(n);
+    for (let f = 0; f < n; f++) { const off = f * HOP; db[f] = rmsDb(x, off); hz[f] = db[f] > -65 ? yinAt(x, off)[0] : 0; if (onProg && f % 4000 === 0) onProg(f / n); }
+    return { hz, db, n };
+  }
+  // Streaming frame analyser for live input (feed 16k samples)
+  function makeStream(onFrame) {
+    let buf = new Float32Array(0), pos = 0, f = 0;
+    return chunk => {
+      const nb = new Float32Array(buf.length - pos + chunk.length);
+      nb.set(buf.subarray(pos)); nb.set(chunk, buf.length - pos); buf = nb; pos = 0;
+      while (pos + WIN + TMAX + 1 <= buf.length) {
+        const db = rmsDb(buf, pos); const hz = db > -65 ? yinAt(buf, pos)[0] : 0;
+        onFrame(f++, hz, db); pos += HOP;
+      }
+    };
+  }
+  const st = hz => 12 * Math.log2(hz / 440);   // semitones re A4
+  const median = a => { if (!a.length) return NaN; const b = Float64Array.from(a).sort(); const m = b.length >> 1; return b.length % 2 ? b[m] : (b[m - 1] + b[m]) / 2; };
+  const pct = (a, p) => { if (!a.length) return NaN; const b = Float64Array.from(a).sort(); return b[Math.min(b.length - 1, Math.max(0, Math.round(p * (b.length - 1))))]; };
+
+  // Turn raw frames into features relative to a base note (Hz)
+  function features(fr, baseHz, noiseDb) {
+    // noise floor: ignore digital silence (exact zeros) so tape hiss or room noise sets the floor
+    const n = fr.n, floor = Math.max(-70, noiseDb ?? pct(Array.from(fr.db).filter(d => d > -75), 0.08));
+    const rel = new Float32Array(n).fill(NaN), voiced = new Uint8Array(n), speech = new Uint8Array(n);
+    const b0 = st(baseHz);
+    for (let f = 0; f < n; f++) {
+      speech[f] = fr.db[f] > floor + 7 ? 1 : 0;
+      if (fr.hz[f] > 0 && fr.db[f] > floor + 10) { rel[f] = st(fr.hz[f]) - b0; voiced[f] = 1; }
+    }
+    // octave-error repair + 5-point median smoothing
+    const sm = new Float32Array(n).fill(NaN);
+    for (let f = 0; f < n; f++) {
+      if (!voiced[f]) continue;
+      const w = []; for (let j = f - 7; j <= f + 7; j++) if (j >= 0 && j < n && voiced[j]) w.push(rel[j]);
+      const m = median(w); let v = rel[f];
+      while (v - m > 8) v -= 12; while (m - v > 8) v += 12;
+      rel[f] = v;
+    }
+    for (let f = 0; f < n; f++) {
+      if (!voiced[f]) continue;
+      const w = []; for (let j = f - 2; j <= f + 2; j++) if (j >= 0 && j < n && voiced[j]) w.push(rel[j]);
+      sm[f] = median(w);
+    }
+    // isolated voiced blips (<3 frames) -> unvoiced
+    for (let f = 0; f < n; f++) if (voiced[f]) { let a = f; while (a + 1 < n && voiced[a + 1]) a++; if (a - f < 2) for (let j = f; j <= a; j++) { voiced[j] = 0; sm[j] = NaN; } f = a; }
+    return { rel: sm, voiced, speech, db: fr.db, n, floor };
+  }
+
+  // ---------- Alignment: segment frames into aksharas ----------
+  function align(F, P, opt) {
+    const { Lst, Hst } = opt; const S = P.syl, N = S.length;
+    let a0 = 0, a1 = F.n - 1;
+    while (a0 < F.n && !F.speech[a0]) a0++;
+    while (a1 > a0 && !F.speech[a1]) a1--;
+    if (a1 - a0 < N * 3) return null;
+    const T = a1 - a0 + 1;
+    if (T > 6000 + N * 150) return null;   // far too much audio for this text: refuse rather than grind
+    const tgt = { L: -Lst, M: 0, H: Hst };
+    const levels = ['L', 'M', 'H'];
+    const pre = {}, spc = new Float64Array(T + 1);
+    for (const l of levels) pre[l] = new Float64Array(T + 1);
+    for (let i = 0; i < T; i++) {
+      const f = a0 + i;
+      for (const l of levels) {
+        let e; if (F.voiced[f]) { const d = F.rel[f] - tgt[l]; e = Math.min(d * d, 6.25); } else e = F.speech[f] ? 0.9 : 0.35;
+        pre[l][i + 1] = pre[l][i] + e;
+      }
+      spc[i + 1] = spc[i] + (F.speech[f] ? 1 : 0);
+    }
+    const totalU = S.reduce((s, a) => s + a.units, 0);
+    const tpu = Math.max(2, spc[T] / totalU);
+    // boundary cost: cheap where unvoiced or energy dip
+    const bc = new Float32Array(T + 1);
+    for (let i = 1; i < T; i++) {
+      const f = a0 + i;
+      if (!F.voiced[f] || !F.voiced[f - 1]) { bc[i] = 0; continue; }
+      let mx = -1e9; for (let j = -4; j <= 4; j++) { const g = f + j; if (g >= 0 && g < F.n) mx = Math.max(mx, F.db[g]); }
+      bc[i] = F.db[f] < mx - 2.5 ? 0.3 : 1.2;
+    }
+    const INF = 1e18;
+    let prev = new Float64Array(T + 1).fill(INF); prev[0] = 0;
+    const back = new Array(N);
+    for (let k = 0; k < N; k++) {
+      const a = S[k], L = a.units * tpu, lvl = a.svara;
+      const minL = Math.max(1, Math.floor(0.3 * L)), maxL = Math.ceil(3.2 * L) + (a.pauseAfter ? 260 : 45);
+      const cur = new Float64Array(T + 1).fill(INF), bk = new Int32Array(T + 1);
+      const P_ = pre[lvl];
+      for (let e = minL; e <= T; e++) {
+        let best = INF, bl = 0;
+        const lo = Math.max(minL, 1), hi = Math.min(maxL, e);
+        for (let len = lo; len <= hi; len++) {
+          const s = e - len, p = prev[s]; if (p >= INF) continue;
+          const eff = Math.max(1, spc[e] - spc[s]);
+          const r = Math.log(eff / L);
+          let c = p + (P_[e] - P_[s]) + 2.2 * r * r * Math.sqrt(L) + (k > 0 ? bc[s] : 0);
+          // silence inside a non-pause syllable is penalised lightly (santana measured later)
+          if (c < best) { best = c; bl = len; }
+        }
+        cur[e] = best; bk[e] = bl;
+      }
+      back[k] = bk; prev = cur;
+    }
+    if (prev[T] >= INF) return null;
+    const seg = new Array(N); let e = T;
+    for (let k = N - 1; k >= 0; k--) { const len = back[k][e]; seg[k] = [a0 + e - len, a0 + e]; e -= len; }
+    return { seg, tpu, a0, a1 };
+  }
+
+
+  // ---------- where each sentence of the teacher's recording begins and ends ----------
+  // The alignment above places every syllable by pitch and length, but the end of a sentence can land a little inside the next one.
+  // Here the pauses that are really in the recording are found first; then the way of sharing them out among the sentences is chosen
+  // that fits the text best (every sentence is aligned on its own between two pauses). opt.edge: the passage opens or closes a
+  // praśna, so speech before the first or after the last sentence (a title, "iti prathamāṣṭake …") may be left out.
+  // Returns { seg, on: { firstSyllable: frame }, off: { lastSyllable: frame } }: voice onset and end of each sentence.
+  function stops(F, P, seg, opt) {
+    const settle = (G, sg) => { let q = stops1(G, P, sg, opt); for (let n = 0; q && n < 4; n++) { const z = stops1(G, P, q.seg, opt); if (!z || z.cost >= q.cost - 0.5) break; q = z; } return q; };
+    let best = settle(F, seg); if (!opt || !opt.edge) return best;
+    // closing or opening words that are not in the text: try the recording without its last (first) stretches, each at a price
+    const sp = F.speech, tot = sp.reduce((p, q) => p + q, 0), gs = []; let st = -1, seen = 0;
+    for (let f = 0; f < F.n; f++) { if (!sp[f]) { if (st < 0) st = f; } else { if (st > 0 && f - st >= 18 && seen) gs.push([st, f, seen]); st = -1; seen++; } }
+    const cutE = opt.edge !== 'first' ? gs.filter(g => tot - g[2] < Math.max(900, tot * 0.3)).slice(-14) : [], cutS = opt.edge !== 'last' ? gs.filter(g => g[2] < Math.max(900, tot * 0.3)).slice(0, 14) : [];
+    // a first guess for such a cut: the voice in what is left, shared out by mātrās
+    const csp = new Int32Array(F.n + 1); for (let f = 0; f < F.n; f++) csp[f + 1] = csp[f] + sp[f];
+    const totU = P.syl.reduce((p, y) => p + y.units, 0);
+    const even = (a, b) => { const v0 = csp[a], v = csp[b] - v0; let u = 0, f = a; const at = q => { while (f < b && csp[f] - v0 < q) f++; return f; }; return P.syl.map(y => { const s0 = at(v * u / totU); u += y.units; return [s0, at(v * u / totU)]; }); };
+    const part = (a, b) => { const s2 = sp.slice(); s2.fill(0, 0, a); s2.fill(0, b); const v2 = F.voiced.slice(); v2.fill(0, 0, a); v2.fill(0, b); return Object.assign({}, F, { speech: s2, voiced: v2 }); };
+    for (const [a, b, lost] of [...cutE.map(g => [0, g[0], tot - g[2]]), ...cutS.map(g => [g[1], F.n, g[2]])]) {
+      const G = part(a, b), A = { seg: even(a, b) };
+      const q = settle(G, A.seg); if (!q) continue; q.cost += (opt.lost0 ?? 35) + (opt.lost ?? 0.55) * lost; if (!best || q.cost < best.cost) best = q; }
+    return best;
+  }
+  function stops1(F, P, seg, opt) {
+    const S = P.syl, N = S.length, sent = []; let a = 0; for (let k = 0; k < N; k++) if (S[k].pauseAfter || k === N - 1) { sent.push([a, k]); a = k + 1; }
+    const M = sent.length, U = sent.map(([i, j]) => { let u = 0; for (let k = i; k <= j; k++) u += S[k].units; return u; });
+    let f0 = 0, f1 = F.n; while (f0 < f1 && !F.speech[f0]) f0++; while (f1 > f0 && !F.speech[f1 - 1]) f1--; if (f1 - f0 < N * 3) return null;
+    const gaps = []; { let st = -1; for (let f = f0; f <= f1; f++) { const q = f < f1 && !F.speech[f]; if (q) { if (st < 0) st = f; } else if (st >= 0) { if (f - st >= 9) gaps.push([st, f]); st = -1; } } }
+    const spc = new Int32Array(F.n + 1); for (let f = 0; f < F.n; f++) spc[f + 1] = spc[f] + F.speech[f];
+    // the pace, from the first alignment: frames of voice per mātrā unit
+    const tpu = Math.max(2, median(sent.map(([i, j], q) => (spc[seg[j][1]] - spc[seg[i][0]]) / U[q])));
+    // candidates for the end of sentence j: [voice end, next onset, price]
+    const cand = [];
+    for (let j = 0; j < M; j++) {
+      const at = seg[sent[j][1]][1], win = Math.max(90, 0.55 * tpu * Math.min(U[j], U[Math.min(M - 1, j + 1)]));
+      if (j === M - 1) { const c = [[f1, F.n, 0]];
+        cand.push(c); continue; }
+      const c = gaps.filter(g => g[1] > at - win && g[0] < at + win).sort((p, q) => (q[1] - q[0]) - (p[1] - p[0])).slice(0, 5).map(g => [g[0], g[1], g[1] - g[0] < 15 ? 8 : 0]);
+      c.push([at, at, 26]);   // chanted on without a pause
+      cand.push(c);
+    }
+    const starts = [[f0, 0]];
+    const memo = new Map();
+    const fit = (j, s, e) => { const key = j * 1e6 + s + e * 1e9; if (memo.has(key)) return memo.get(key);
+      const v = spc[e] - spc[s], r = Math.log(Math.max(1, v) / (U[j] * tpu)); let out = null;
+      if (e - s > 5 && Math.abs(r) < 0.85) { const A = alignIn(F, S.slice(sent[j][0], sent[j][1] + 1), s, e, tpu, opt); if (A) out = { cost: A.cost + 40 * r * r, seg: A.seg }; }
+      memo.set(key, out); return out; };
+    let prev = starts.map(([s, c]) => ({ s, c, path: null }));
+    for (let j = 0; j < M; j++) {
+      const cur = [];
+      for (const [e, nx, pr] of cand[j]) { let best = null; for (const p of prev) { if (e <= p.s) continue; const r = fit(j, p.s, e); if (!r) continue; const c = p.c + r.cost + pr; if (!best || c < best.c) best = { s: nx, c, path: { p: p.path, s: p.s, e, seg: r.seg } }; } if (best) cur.push(best); }
+      if (!cur.length) return null; prev = cur;
+    }
+    const w = prev.reduce((p, q) => q.c < p.c ? q : p), L = []; for (let q = w.path; q; q = q.p) L.unshift(q);
+    const out = [], on = {}, off = {};
+    L.forEach((q, j) => { on[sent[j][0]] = q.s; off[sent[j][1]] = q.e; q.seg.forEach(z => out.push(z)); if (j + 1 < M) out[out.length - 1] = [out[out.length - 1][0], Math.max(q.e, L[j + 1].s - 1)]; });
+    for (let j = 1; j < M; j++) out[sent[j][0]] = [out[sent[j][0] - 1][1], out[sent[j][0]][1]];
+    return { seg: out, on, off, cost: w.c };
+  }
+  // the teacher's recording of one passage: its syllables, its sentences, and the frames where words that are not in the text were cut off
+  function refer(F, P, opt, edge) {
+    const R = score(F, P, opt); if (!R) return { speech: F.speech, seg: null, nas: null };
+    let q = null; try { q = stops(F, P, R.seg, { Lst: opt.Lst, Hst: opt.Hst, edge }); } catch (e) { q = null; }
+    const R2 = q && score(F, P, Object.assign({}, opt, { seg: q.seg })), r = R2 || R, nas = r.res.map(x => [x.nas ?? NaN, x.drop ?? NaN]);
+    if (!R2) return { speech: F.speech, seg: R.seg, nas };
+    const n = P.syl.length - 1; let a = 0, z = 0; for (let f = 0; f < q.on[0] - 20; f++) a += F.speech[f]; for (let f = q.off[n] + 20; f < F.n; f++) z += F.speech[f];
+    return { speech: F.speech, seg: q.seg, nas, on: q.on, off: q.off, cut: edge ? [a > 40 ? q.on[0] : 0, z > 40 ? q.off[n] : 0] : null };
+  }
+  // the alignment of `align`, for a few syllables between two known frames at a known pace, with its cost
+  function alignIn(F, S, a0, a1, tpu, opt) {
+    const N = S.length, T = a1 - a0, INF = 1e18; if (T < N * 2) return null;
+    const tgt = { L: -((opt && opt.Lst) || 1.7), M: 0, H: (opt && opt.Hst) || 1.2 }, pre = {}, spc = new Float64Array(T + 1), bc = new Float32Array(T + 1);
+    for (const l of ['L', 'M', 'H']) { const q = pre[l] = new Float64Array(T + 1); for (let i = 0; i < T; i++) { const f = a0 + i; let e; if (F.voiced[f]) { const d = F.rel[f] - tgt[l]; e = Math.min(d * d, 6.25); } else e = F.speech[f] ? 0.9 : 0.6; q[i + 1] = q[i] + e; } }
+    for (let i = 0; i < T; i++) spc[i + 1] = spc[i] + F.speech[a0 + i];
+    for (let i = 1; i < T; i++) { const f = a0 + i; if (!F.voiced[f] || !F.voiced[f - 1]) continue; let mx = -1e9; for (let j = -4; j <= 4; j++) { const g = f + j; if (g >= 0 && g < F.n && F.db[g] > mx) mx = F.db[g]; } bc[i] = F.db[f] < mx - 2.5 ? 0.3 : 1.2; }
+    let prev = new Float64Array(T + 1).fill(INF); prev[0] = 0; const back = [];
+    for (let k = 0; k < N; k++) {
+      const L = S[k].units * tpu, lo = Math.max(1, Math.floor(0.3 * L)), hi = Math.ceil(3.2 * L) + 45, cur = new Float64Array(T + 1).fill(INF), bk = new Int32Array(T + 1), Q = pre[S[k].svara], w = 2.2 * Math.sqrt(L), lL = Math.log(L);
+      for (let e = lo; e <= T; e++) { let best = INF, bl = 0; for (let len = lo, h = Math.min(hi, e); len <= h; len++) { const s = e - len, p = prev[s]; if (p >= INF) continue; const r = LOGT[Math.max(1, spc[e] - spc[s])] - lL, c = p + Q[e] - Q[s] + w * r * r + (k ? bc[s] : 0); if (c < best) { best = c; bl = len; } } cur[e] = best; bk[e] = bl; }
+      back.push(bk); prev = cur;
+    }
+    if (prev[T] >= INF) return null; const seg = new Array(N); let e = T; for (let k = N - 1; k >= 0; k--) { const l = back[k][e]; seg[k] = [a0 + e - l, a0 + e]; e -= l; }
+    return { cost: prev[T], seg };
+  }
+  const LOGT = Float64Array.from({ length: 20000 }, (_, i) => Math.log(i || 1));
+
+  // ---------- Scoring ----------
+  const STRICT = { gentle: 1.35, standard: 1, strict: 0.75 };
+  function score(F, P, opt, refDist) {
+    const k_ = STRICT[opt.strict || 'standard'];
+    // opt.seg: syllable boundaries already found by following the teacher's recording (dtwSeg) — used as they are
+    const forced = opt.seg && opt.seg.length === P.syl.length;
+    let A = forced ? { seg: opt.seg, a0: opt.seg[0][0], a1: opt.seg[opt.seg.length - 1][1], tpu: Math.max(2, (opt.seg[opt.seg.length - 1][1] - opt.seg[0][0]) / P.syl.reduce((q, x) => q + x.units, 0)) } : align(F, P, opt); if (!A) return null;
+    // key-invariance: shift so that unmarked syllables sit at 0, then re-align once
+    const offs = [];
+    A.seg.forEach(([s, e], k) => { if (P.syl[k].svara === 'M') { const v = core(F, s, e); if (v.length) offs.push(median(v)); } });
+    const off = offs.length ? median(offs) : 0;
+    if (Math.abs(off) > 0.3) {
+      for (let f = 0; f < F.n; f++) if (F.voiced[f]) F.rel[f] -= off;
+      if (!forced) A = align(F, P, opt) || A;
+    }
+    const { Lst, Hst } = opt; const S = P.syl, N = S.length;
+    // tempo: median frames per unit
+    const spd = A.seg.map(([s, e], k) => speechCount(F, s, e) / S[k].units);
+    const tpu = median(spd.filter(x => x > 0)) || A.tpu;
+    const en = A.seg.map(([s, e]) => { const v = []; for (let f = s; f < e; f++) if (F.speech[f]) v.push(F.db[f]); return v.length ? median(v) : NaN; });
+    // varṇa: absolute spectral distance to the reference, judged against this take's own baseline
+    // (calibrated on a master recording: same words ≈ 1.9–3.1, different words ≈ 3.5–4.5, identical audio ≈ 0)
+    let vOk = 9, vBad = 9;
+    // your voice is not your teacher's: every syllable sits further from the reference by about the same amount, so a
+    // syllable is judged against the rest of your own take (its median and spread), not against a fixed distance
+    if (refDist) { const ok = refDist.filter(v => v != null && !isNaN(v)), md = median(ok) || 0, sd = 1.4826 * (median(ok.map(v => Math.abs(v - md))) || 0.2);
+      vOk = Math.max(2.8, md * 1.2, md + 2 * sd) * k_; vBad = Math.max(3.4, md * 1.35, md + 3 * sd) * k_; }
+    const res = [];
+    const drift = [];
+    for (let k = 0; k < N; k++) {
+      const a = S[k], [s, e] = A.seg[k], r = { k, s, e, issues: [] };
+      const v = core(F, s, e);
+      // SVARA
+      if (v.length >= 2) {
+        const m = a.svara === 'H' ? pct(v, 0.75) : median(v); r.pitch = m;
+        const pa = opt.par ? 0.6 : 1;   // pārāyaṇam: quicker, glides between notes; judge the direction more than the depth
+        if (a.svara === 'L') { r.svara = m <= -0.5 * Lst * k_ * pa ? 1 : m <= -0.2 * Lst * k_ * pa ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'L_high']); else if (m < -(4 * Lst + 4)) { r.svara = 0.6; r.issues.push(['svara', 'L_deep']); } }   // a deeper or stepped-down anudātta is the sampradāya; only a plunge far below is flagged
+        else if (a.svara === 'H') { const fh = opt.par && (a.pauseAfter || k === N - 1) ? 0.7 : 1; r.svara = m >= 0.5 * Hst * k_ * pa * fh ? 1 : m >= 0.2 * Hst * k_ * pa * fh ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'H_low']); }
+        else { const t = Math.min(Lst, Hst) / pa; const d = Math.abs(m); r.svara = d <= 0.45 * t / k_ ? 1 : d <= 0.8 * t / k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', m > 0 ? 'M_high' : 'M_low']); drift.push([s, m]); }
+        // SAMA (steadiness within the vowel)
+        let sd;
+        if (a.svara === 'H') { // detrend: allow the rising glide
+          const n = v.length, mx = (n - 1) / 2; let sxy = 0, sxx = 0; const mv = v.reduce((p, q) => p + q, 0) / n;
+          v.forEach((y, i) => { sxy += (i - mx) * (y - mv); sxx += (i - mx) ** 2; });
+          const b = sxx ? sxy / sxx : 0; sd = Math.sqrt(v.reduce((p, y, i) => p + (y - mv - b * (i - mx)) ** 2, 0) / n);
+        } else { const mv = v.reduce((p, q) => p + q, 0) / v.length; sd = Math.sqrt(v.reduce((p, y) => p + (y - mv) ** 2, 0) / v.length); }
+        const sw = opt.par ? 1.7 : 1; r.sd = sd; r.sama = sd < 0.35 * sw / k_ ? 1 : sd < 0.65 * sw / k_ ? 0.6 : 0; if (r.sama < 1) r.issues.push(['sama', 'wobble']);
+      } else { r.issues.push(['svara', 'unvoiced']); }
+      // MATRA
+      const sc = speechCount(F, s, e); const u = sc / tpu; r.units = u; const ratio = u / a.units;
+      // at the avasāna (। ॥) a dīrgha is held to about 2½ mātrās in the sampradāya: the longer hold is not a fault there
+      const fin = (a.pauseAfter || k === N - 1), up = fin && a.vm >= 2 ? (a.units + 0.75) / a.units : fin ? (a.units + 0.5) / a.units : 1;
+      r.matra = ratio >= 0.68 / k_ && ratio <= 1.5 * k_ * up ? 1 : ratio >= 0.5 / k_ && ratio <= 1.85 * k_ * up ? 0.6 : 0;
+      if (r.matra < 1) r.issues.push(['matra', ratio < 1 ? (a.vm >= 2 ? 'short_long' : 'short') : (a.vm === 1 ? 'long_short' : 'long')]);
+      // BALAM (relative loudness)
+      const ctx = []; for (let j = Math.max(0, k - 4); j <= Math.min(N - 1, k + 4); j++) if (j !== k && !isNaN(en[j])) ctx.push(en[j]);
+      if (!isNaN(en[k]) && ctx.length) {
+        const d = en[k] - median(ctx); r.loud = d;
+        r.balam = d >= -6.5 * k_ && d <= 6 * k_ ? 1 : d >= -9.5 * k_ && d <= 8.5 * k_ ? 0.6 : 0;
+        if (d > 0 && a.svara === 'H' && (a.pauseAfter || k === N - 1)) r.balam = 1;   // a sharp svarita at the avasāna is the sampradāya
+        if (r.balam < 1) r.issues.push(['balam', d < 0 ? 'weak' : 'loud']);
+      }
+      // SANTANA (unwanted breaks)
+      let run = 0, mx = 0; for (let f = s; f < e; f++) { if (!F.speech[f]) { run++; mx = Math.max(mx, run); } else run = 0; }
+      // a pause at the very end of a word that ends a line is fine
+      const allowed = a.pauseAfter ? 1e9 : 55;   // calibrated on a master recording: up to ~0.4 s of silence is normal inside a vākya
+      r.gap = mx; r.santana = mx <= 40 ? 1 : mx <= allowed ? 0.6 : 0;
+      if (r.santana < 1) r.issues.push(['santana', 'break']);
+      // VARNA (vs reference)
+      if (refDist) { const d = refDist[k]; if (d != null && !isNaN(d)) { r.vd = d; r.varna = d < vOk ? 1 : d < vBad ? 0.6 : 0; if (r.varna < 1) r.issues.push(['varna', 'diff']); } }
+      res.push(r);
+    }
+    if (opt.par) {
+      // pārāyaṇam: syllable edges found from your voice alone are not exact, so a syllable that looks stretched next to one that looks
+      // rushed is usually a misplaced edge. Judge length over each syllable and its neighbours; flag only a clear hrasva↔dīrgha swap.
+      for (let k = 0; k < N; k++) { const r = res[k]; if (r.matra == null) continue; let uu = 0, ex = 0;
+        for (let j = Math.max(0, k - 1); j <= Math.min(N - 1, k + 1); j++) { uu += res[j].units || 0; ex += S[j].units; }
+        const w = ex ? uu / ex : 1, ratio = (r.units || 0) / S[k].units, fin = S[k].pauseAfter || k === N - 1;
+        const swap = (S[k].vm === 1 && ratio > 2.3 && !fin) || (S[k].vm >= 2 && ratio < 0.45);
+        if (!swap && w >= 0.6 && w <= 1.6) { r.matra = 1; r.issues = r.issues.filter(i => i[0] !== 'matra'); }
+        else if (!swap && r.matra === 0) r.matra = 0.6; }
+    }
+    if (opt.spec) samhitaChecks(F, P, A.seg, res, opt.spec, k_, tpu, opt.refNas);
+    // softly chanted lines are not judged: no aṅga, no marks
+    res.forEach((r, k) => { if (S[k].soft) { for (const g of ['varna', 'svara', 'matra', 'balam', 'sama', 'santana', 'anusvara', 'anunasika', 'virama', 'sandhi']) if (g in r) r[g] = null; r.issues = []; r.soft = true; } });
+    const ANG = ['varna', 'svara', 'matra', 'balam', 'sama', 'santana', 'anusvara', 'anunasika', 'virama', 'sandhi'];
+    const sc = {};
+    for (const g of ANG) { const v = res.map(r => r[g]).filter(x => x != null); sc[g] = v.length ? Math.round(100 * v.reduce((p, q) => p + q, 0) / v.length) : null; }
+    const avail = ANG.slice(0, 6).filter(g => sc[g] != null); sc.overall = Math.round(avail.reduce((p, g) => p + sc[g], 0) / avail.length);
+    // global sama: drift of the reference note across the take (semitones per minute) and tempo evenness
+    let slope = 0;
+    if (drift.length > 4) { const xs = drift.map(d => d[0] / 100 / 60), ys = drift.map(d => d[1]); const mx = xs.reduce((p, q) => p + q, 0) / xs.length, my = ys.reduce((p, q) => p + q, 0) / ys.length; let sxy = 0, sxx = 0; xs.forEach((x, i) => { sxy += (x - mx) * (ys[i] - my); sxx += (x - mx) ** 2; }); slope = sxx ? sxy / sxx : 0; }
+    const hr = res.filter((r, k) => S[k].units === 1).map(r => r.units).filter(x => x > 0);
+    const cv = hr.length > 3 ? Math.sqrt(hr.reduce((p, x) => p + (x - hr.reduce((a, b) => a + b, 0) / hr.length) ** 2, 0) / hr.length) / (hr.reduce((a, b) => a + b, 0) / hr.length) : 0;
+    const secPerUnit = tpu * HOP / SR;
+    const breaks = res.filter(r => r.issues.some(i => i[0] === 'santana' && r.santana === 0)).length;
+    return { res, sc, offset: off, drift: slope, tempoCV: cv, secPerUnit, breaks, seg: A.seg, dur: (A.a1 - A.a0) * HOP / SR };
+  }
+  // Anusvāra, anunāsika, virāma and sandhi checks. Thresholds were calibrated on a master recording of TB 1.1
+  // (≈4,000 akṣaras) so that the masters' own chanting is flagged no more than ~2–5% of the time.
+  const NASC = new Set('मनङणञ'.split('')), STOPC = new Set('कखगघचछजझटठडढतथदधपफबभ'.split('')), GEMC = new Set('कगचजटडतदपबसशष'.split(''));
+  let NAS_T = 0.03, NAS_D = 3, REF_T = 0.15;
+  function samhitaChecks(F, P, seg, res, S, k_, tpu, refNas) {
+    // refNas: [nasality, energy drop] of the same akṣara in the reference recording (teacher), when available
+    const S_ = P.syl, nuc = seg.map(([s, e]) => {
+      let pk = -200; for (let f = s; f < e; f++) pk = Math.max(pk, F.db[f]);
+      let n = []; for (let f = s; f < e; f++) if (F.voiced[f] && F.db[f] > pk - 6) n.push(f);
+      if (n.length < 3) { n = []; for (let f = s; f < e; f++) if (F.speech[f] && F.db[f] > pk - 5) n.push(f); }   // fall back to loudness when pitch is unclear
+      return n.length >= 3 ? [n[0], n[n.length - 1], pk] : null; });
+    const flag = (r, g, t, v = 0) => { r[g] = Math.min(r[g] ?? 1, v); r.issues.push([g, t]); };
+    for (let k = 0; k < S_.length; k++) {
+      const a = S_[k], r = res[k], [s, e] = seg[k], nx = S_[k + 1], pv = S_[k - 1];
+      const isGum = /[ꣳꣴ]/.test(a.mods), isAn = a.mods.includes('ं') && !isGum, isAnun = a.mods.includes('ँ');
+      const fin = a.coda.length && a.wordEnd ? a.coda[a.coda.length - 1] : null, finNas = fin && NASC.has(fin), finStop = fin && STOPC.has(fin);
+      // tail features (last 40% of the akṣara)
+      let nas = NaN, drop = NaN, dip = NaN, rev = 0;
+      if (nuc[k]) {
+        const [n0, n1, pk] = nuc[k], ts = s + Math.round((e - s) * 0.6); let lo = 0, lc = 0;
+        for (let f = n0; f < Math.max(n0 + 2, Math.round((n0 + n1) / 2)); f++) { lo += S.lowR[f]; lc++; }
+        const tf = []; for (let f = ts; f < e; f++) if (F.speech[f]) tf.push(f);
+        if (tf.length) { nas = tf.reduce((p, f) => p + S.lowR[f], 0) / tf.length - lo / lc; drop = pk - tf.reduce((p, f) => p + F.db[f], 0) / tf.length; }
+        let mi = ts, mv = 1e9; for (let f = ts; f < e; f++) if (F.db[f] < mv) { mv = F.db[f]; mi = f; }
+        dip = pk - mv; for (let f = mi; f < e; f++) if (F.voiced[f] && F.db[f] > pk - 8) rev++;
+      }
+      r.nas = nas; r.drop = drop;
+      const rn = refNas && refNas[k], vsRef = rn && !isNaN(rn[0]) && !isNaN(nas) && rn[0] - nas > REF_T * k_ && rn[1] - drop > -1;
+      const nasalMissing = vsRef || (!isNaN(nas) && nas < NAS_T * k_ && drop < NAS_D / k_);
+      if (isAn || isGum) { r.anusvara = 1; if (nasalMissing) flag(r, 'anusvara', 'nas_missing', 0.6); }
+      if (isGum && r.units != null && r.units / a.units < 0.7 / k_) flag(r, 'anusvara', 'gum_short', 0.6);
+      if (isAnun) { r.anunasika = 1; if (nasalMissing) flag(r, 'anunasika', 'anun_missing', 0.6); }
+      if (finNas || finStop) {
+        r.virama = 1;
+        if (finNas && nasalMissing) flag(r, 'virama', 'vir_missing', 0.6);
+        if (finStop && !isNaN(dip) && dip < 3 / k_) flag(r, 'virama', 'vir_missing', 0.6);
+        if (rev >= 16 * k_) flag(r, 'virama', 'extra_vowel');
+      }
+      // sandhi: words joined in saṁhitā must not be split by a pause
+      if (a.wordEnd && !a.pauseAfter && nx && (a.coda.length || /[ंँꣳꣴ]/.test(a.mods) || !nx.onset.length)) {
+        let run = 0, mx = 0; for (let f = s; f < e; f++) { if (!F.speech[f]) { run++; mx = Math.max(mx, run); } else run = 0; }
+        r.sandhi = 1; if (mx > 40 * k_) flag(r, 'sandhi', 'junction_break');
+      }
+      // visarga sandhi (h' before क/ख, f' before प/फ) and VedaVMS viralam ('.'), timed between the two vowels.
+      // Master TB 1.1: upadhmānīya gap ≥1.28 mātrā (median 1.7) vs 0.63 with no visarga; viralam/svarabhakti median 0.81.
+      if (nx && !a.pauseAfter && nuc[k] && nuc[k + 1] && (a.rules || []).length) {
+        const gap = (nuc[k + 1][0] - nuc[k][1]) / tpu; r.jgap = gap;
+        for (const ru of a.rules) {
+          // under 0.35 mātrā the boundary itself is unreliable: no verdict
+          if ((ru.t === 'jihva' || ru.t === 'upadh') && gap >= 0.35) { r.sandhi = r.sandhi ?? 1; if (gap < 1.0 / k_) flag(r, 'sandhi', ru.t === 'jihva' ? 'jihva_missing' : 'upadh_missing'); }
+        }
+      }
+      // doubled stops and sibilants (स्स, त्त, द्द …) must be held longer than a single consonant
+      if (pv && !pv.pauseAfter && nuc[k] && nuc[k - 1]) {
+        const gem = (a.onset.length >= 2 && a.onset[0] === a.onset[1] && GEMC.has(a.onset[0])) || (pv.coda.length && pv.coda[pv.coda.length - 1] === a.onset[0] && GEMC.has(a.onset[0]));
+        if (gem) { const gap = (nuc[k][0] - nuc[k - 1][1]) / tpu; r.sandhi = r.sandhi ?? 1; if (gap < 0.3 / k_) flag(r, 'sandhi', 'gem_short', 0.6); }
+      }
+    }
+  }
+  function core(F, s, e) { // middle 60% of voiced frames
+    const v = []; for (let f = s; f < e; f++) if (F.voiced[f] && !isNaN(F.rel[f])) v.push(F.rel[f]);
+    if (v.length < 5) return v;
+    const a = Math.floor(v.length * 0.2), b = Math.ceil(v.length * 0.8); return v.slice(a, b);
+  }
+  function speechCount(F, s, e) { let c = 0; for (let f = s; f < e; f++) if (F.speech[f]) c++; return c; }
+
+  // ---------- MFCC + DTW for varna comparison with a reference recording ----------
+  function fft(re, im) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) { let bit = n >> 1; for (; j & bit; bit >>= 1) j ^= bit; j ^= bit; if (i < j) { [re[i], re[j]] = [re[j], re[i]];[im[i], im[j]] = [im[j], im[i]]; } }
+    for (let len = 2; len <= n; len <<= 1) {
+      const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+      for (let i = 0; i < n; i += len) { let cr = 1, ci = 0; for (let j = 0; j < len / 2; j++) { const ar = re[i + j], ai = im[i + j], br = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci, bi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr; re[i + j] = ar + br; im[i + j] = ai + bi; re[i + j + len / 2] = ar - br; im[i + j + len / 2] = ai - bi; const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t; } }
+    }
+  }
+  const melC = {};
+  // warp: a voice whose resonances sit higher by this factor (a shorter vocal tract) is heard through filters moved up with them
+  function mel(warp = 1) {
+    if (melC[warp]) return melC[warp]; let melFB;
+    const nf = 26, nfft = 512, m = h => 2595 * Math.log10(1 + h / 700), im = v => 700 * (10 ** (v / 2595) - 1);
+    const lo = m(100), hi = m(7000), pts = []; for (let i = 0; i < nf + 2; i++) pts.push(Math.min(nfft / 2, Math.floor((nfft + 1) * im(lo + (hi - lo) * i / (nf + 1)) * warp / SR)));
+    melFB = []; for (let i = 1; i <= nf; i++) { const w = new Float32Array(nfft / 2 + 1); for (let b = pts[i - 1]; b < pts[i]; b++) w[b] = (b - pts[i - 1]) / (pts[i] - pts[i - 1] || 1); for (let b = pts[i]; b < pts[i + 1]; b++) w[b] = (pts[i + 1] - b) / (pts[i + 1] - pts[i] || 1); melFB.push(w); }
+    return melC[warp] = melFB;
+  }
+  // MFCC every 2 frames (20 ms) to keep DTW small
+  function mfcc(x, n, warp = 1) {
+    const fb = mel(warp), out = [], en = [], re = new Float64Array(512), im = new Float64Array(512), L = 400;
+    for (let f = 0; f < n; f += 2) {
+      const off = f * HOP; re.fill(0); im.fill(0);
+      for (let j = 0; j < L; j++) re[j] = (x[off + j] || 0) * (0.54 - 0.46 * Math.cos(2 * Math.PI * j / (L - 1)));
+      fft(re, im);
+      const p = new Float64Array(257); for (let b = 0; b <= 256; b++) p[b] = re[b] * re[b] + im[b] * im[b];
+      const lm = fb.map(w => { let s = 0; for (let b = 0; b <= 256; b++) s += w[b] * p[b]; return Math.log(s + 1e-9); });
+      let e = 0; for (let b = 3; b <= 256; b++) e += p[b]; en.push(10 * Math.log10(e + 1e-9));
+      const c = new Float32Array(12); for (let q = 1; q <= 12; q++) { let s = 0; for (let i = 0; i < 26; i++) s += lm[i] * Math.cos(Math.PI * q * (i + 0.5) / 26); c[q - 1] = s; }
+      out.push(c);
+    }
+    // cepstral mean & variance normalisation
+    const mu = new Float32Array(12), sd = new Float32Array(12);
+    out.forEach(c => c.forEach((v, i) => mu[i] += v / out.length));
+    out.forEach(c => c.forEach((v, i) => sd[i] += (v - mu[i]) ** 2 / out.length));
+    out.forEach(c => c.forEach((v, i) => c[i] = (v - mu[i]) / Math.sqrt(sd[i] + 1e-6)));
+    out.en = en; return out;
+  }
+
+  // Follow the teacher: align your take to the teacher's recording of the same words (MFCC dynamic time warping),
+  // then carry the teacher's syllable boundaries across. Much steadier than aligning by pitch alone, which can slip
+  // whole words where several syllables share one svara. Returns frame boundaries in the take, plus the mean path cost.
+  // the take may begin with a cough or the teacher's echo and end with a breath, and a student re-times every word and pause:
+  // the path may start anywhere in your first 2.5 s and end anywhere in your last 2.5 s, each step is weighed by the
+  // time it covers on both sides (so a slow or quick word costs nothing extra), and the spectrum's movement (deltas)
+  // is compared as well as its shape, which carries across voices far better than the shape alone.
+  let LAM = 0.3;
+  function withDelta(c) {
+    const n = c.length, out = new Array(n);
+    for (let t = 0; t < n; t++) { const g = k => c[Math.max(0, Math.min(n - 1, t + k))], v = new Float32Array(25); v.set(c[t]);
+      const a1 = g(1), b1 = g(-1), a2 = g(2), b2 = g(-2); for (let q = 0; q < 12; q++) v[12 + q] = 0.7 * ((a1[q] - b1[q]) + 2 * (a2[q] - b2[q])) / 10 * 3; out[t] = v; }
+    return out;
+  }
+  function dtwSeg(mu0, mr0, refSegRel, off) {
+    const n = mu0.length, m = mr0.length; if (n < 4 || m < 4) return null;
+    const mu = withDelta(mu0), mr = withDelta(mr0);
+    // what is much fainter than your chanting (the teacher's echo from the speaker, the room) is silence to the path,
+    // and so is the teacher's: silence then matches silence whatever its colour
+    const hush = (c, e) => { if (!e) return; const s = e.slice().sort((a, b) => a - b), top = s[Math.floor(s.length * 0.95)];
+      for (let t = 0; t < c.length; t++) if (e[t] < top - 28) { c[t] = new Float32Array(25); c[t][24] = 7; } };
+    hush(mu, mu0.en); hush(mr, mr0.en);
+    const D = new Float32Array(n * m).fill(1e30), B = new Uint8Array(n * m);
+    const dist = (i, j) => { let s = 0; const a = mu[i], b = mr[j]; for (let q = 0; q < 25; q++) { const d = a[q] - b[q]; s += d * d; } return Math.sqrt(s); };
+    // frames of yours left out at either end cost what a middling match costs, so the path neither swallows a cough nor skips your first word
+    let kap = 0; { let k = 0; for (let t = 0; t < 400; t++) { kap += dist((t * 7919) % n, (t * 104729) % m); k++; } kap = 0.75 * kap / k; } const lam = LAM * kap;
+    const S = Math.min(n - 1, 125), E = Math.min(n - 1, 125), band = Math.max(120, Math.round(0.5 * Math.max(n, m)));
+    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
+      if (Math.abs(j - i * m / n) > band + S) continue;
+      const idx = i * m + j, c = dist(i, j);
+      if (j === 0 && i <= S) { D[idx] = 2 * c + kap * i; B[idx] = 0; continue; }
+      let best = 1e30, bb = 0;
+      // holding one side still while the other runs on is free in silence (pauses differ) and costs a little in speech
+      const hv = c + (mr[j][24] > 0 ? 0 : lam), hh = c + (mu[i][24] > 0 ? 0 : lam);
+      if (i > 0 && D[idx - m] + hv < best) { best = D[idx - m] + hv; bb = 1; }
+      if (j > 0 && D[idx - 1] + hh < best) { best = D[idx - 1] + hh; bb = 2; }
+      if (i > 0 && j > 0 && D[idx - m - 1] + 2 * c <= best) { best = D[idx - m - 1] + 2 * c; bb = 3; }
+      D[idx] = best; B[idx] = bb;
+    }
+    let ie = -1, bv = 1e30; for (let i = n - 1 - E; i < n; i++) { if (i < 0) continue; const v = D[i * m + m - 1] + kap * (n - 1 - i); if (v < bv) { bv = v; ie = i; } }
+    if (ie < 0 || bv >= 1e28) return null;
+    const first = new Int32Array(m).fill(-1), last = new Int32Array(m).fill(-1); let i = ie, j = m - 1, steps = 0, cost = 0;
+    while (true) { first[j] = i; if (last[j] < 0) last[j] = i; cost += dist(i, j); steps++; const b = B[i * m + j]; if (j === 0 && b === 0) break; if (b === 1) i--; else if (b === 2) j--; else { i--; j--; } if (i < 0 || j < 0) break; }
+    // a syllable that starts in the teacher's silence starts where your silence ends, not where it begins
+    const sil = j => mr[j][24] > 0;
+    const u = r => { const q = Math.min(m - 1, Math.max(0, r >> 1)); return off + 2 * (sil(q) ? last[q] : first[q]); };   // mfcc frames are 2 hops
+    const N = refSegRel.length, seg = new Array(N);
+    for (let k = 0; k < N; k++) seg[k] = [u(refSegRel[k][0]), k < N - 1 ? u(refSegRel[k + 1][0]) : off + 2 * ie + 2];
+    for (let k = 0; k < N; k++) { if (k && seg[k][0] < seg[k - 1][1]) seg[k][0] = seg[k - 1][1]; if (seg[k][1] <= seg[k][0]) seg[k][1] = seg[k][0] + 1; }
+    return { seg, cost: cost / steps };
+  }
+  // follow the teacher with the voice warped to the teacher's: the take is heard through filters set for five vocal-tract
+  // lengths, and the one that follows the teacher most closely is kept (it also serves the varṇa comparison)
+  function followRef(x, s0, s1, rx, rn, seg, warps = [0.84, 0.92, 1, 1.08, 1.18]) {
+    const mr = mfcc(rx, rn); let best = null;
+    for (const w of warps) { const mu = mfcc(x.subarray(s0 * HOP), s1 - s0 + 1, w), d = dtwSeg(mu, mr, seg, s0); if (d && (!best || d.cost < best.cost)) best = Object.assign(d, { mu, mr, warp: w }); }
+    return best;
+  }
+  // Where are you in the text, while you chant: your voice is followed through the teacher's recording of the part as it
+  // arrives (an alignment kept up one 20 ms step at a time), so the end of your turn is judged by the words reached,
+  // not by the time taken. A slow or halting take is waited for; a finished one is not.
+  let TL = 1, TH = 15;
+  function tracker(rx, rn, warp = 1) {
+    const mr0 = mfcc(rx, rn), mr = withDelta(mr0); let m = mr.length;
+    { const e = mr0.en, s = e.slice().sort((a, b) => a - b), top = s[Math.floor(s.length * 0.95)]; for (let t = 0; t < m; t++) if (e[t] < top - 28) { mr[t] = new Float32Array(25); mr[t][24] = 7; } }
+    // the silence after the teacher's last word is no part of the words: a pause of yours must not be taken for it
+    while (m > 30 && mr[m - 1][24] > 0) m--;
+    const tail = []; let buf = new Float32Array(0), P = null, i = 0, top = -1e9, prog = 0, hist = [], fit = 0, pos = 0, lastV = 0;
+    const mean = new Float64Array(12), sq = new Float64Array(12); let cnt = 0;
+    const fb = mel(warp), re = new Float64Array(512), im = new Float64Array(512), L = 400;
+    let kap = 0; { for (let t = 0; t < 300; t++) kap += Math.sqrt(mr[(t * 7919) % m].reduce((s, v, q) => s + (v - mr[(t * 104729 + 13) % m][q]) ** 2, 0)); kap = 0.75 * kap / 300; }
+    const lam = TL * kap;
+    function frame(seg) {
+      re.fill(0); im.fill(0); for (let j = 0; j < L; j++) re[j] = seg[j] * (0.54 - 0.46 * Math.cos(2 * Math.PI * j / (L - 1)));
+      fft(re, im); const p = new Float64Array(257); for (let b = 0; b <= 256; b++) p[b] = re[b] * re[b] + im[b] * im[b];
+      const lm = fb.map(w => { let s = 0; for (let b = 0; b <= 256; b++) s += w[b] * p[b]; return Math.log(s + 1e-9); });
+      let e = 0; for (let b = 3; b <= 256; b++) e += p[b]; e = 10 * Math.log10(e + 1e-9);
+      const c = new Float32Array(12); for (let q = 1; q <= 12; q++) { let s = 0; for (let k = 0; k < 26; k++) s += lm[k] * Math.cos(Math.PI * q * (k + 0.5) / 26); c[q - 1] = s; }
+      return { c, e };
+    }
+    function step(raw) {
+      const { c, e } = raw; top = Math.max(top, e);
+      let v;
+      if (e < top - 28 || top < -50) { v = new Float32Array(25); v[24] = 7; }
+      else {
+        cnt++; for (let q = 0; q < 12; q++) { mean[q] += (c[q] - mean[q]) / Math.min(cnt, 400); sq[q] += ((c[q] - mean[q]) ** 2 - sq[q]) / Math.min(cnt, 400); }
+        const n = new Float32Array(12); for (let q = 0; q < 12; q++) n[q] = (c[q] - mean[q]) / Math.sqrt(sq[q] + 1e-6);
+        tail.push(n); if (tail.length > 5) tail.shift();
+        v = new Float32Array(25); v.set(n); const g = k => tail[Math.max(0, Math.min(tail.length - 1, tail.length - 3 + k))];
+        if (tail.length >= 5) for (let q = 0; q < 12; q++) v[12 + q] = 0.7 * ((g(1)[q] - g(-1)[q]) + 2 * (g(2)[q] - g(-2)[q])) / 10 * 3;
+      }
+      const d = j => { let s = 0; const b = mr[j]; for (let q = 0; q < 25; q++) { const x = v[q] - b[q]; s += x * x; } return Math.sqrt(s); };
+      const C = new Float64Array(m), sil = v[24] > 0;
+      if (!P) { C[0] = 2 * d(0); for (let j = 1; j < m; j++) C[j] = C[j - 1] + d(j) + (sil ? 0 : lam); }
+      else for (let j = 0; j < m; j++) {
+        const c0 = d(j); let b = P[j] + c0 + (mr[j][24] > 0 ? 0 : lam);
+        if (j) { const h = C[j - 1] + c0 + (sil ? 0 : lam), g = P[j - 1] + 2 * c0; if (h < b) b = h; if (g < b) b = g; }
+        C[j] = b;
+      }
+      P = C; i++;
+      // the place in the teacher's recording that best explains everything heard so far
+      let bj = 0, bv = 1e30; for (let j = 0; j < m; j++) { const z = C[j] / (i + j + 1); if (z < bv) { bv = z; bj = j; } } fit = bv / kap;
+      // while you are silent no new words are being said: the place cannot move on past the last word heard
+      if (!sil) lastV = bj; else bj = Math.min(bj, lastV);
+      hist.push(bj); if (hist.length > TH) hist.shift();
+      const med = hist.slice().sort((a, b) => a - b)[hist.length >> 1];
+      // the place may move ahead at most twice as fast as the teacher chanted (a sudden leap to the end is a lost track, not speed)
+      pos = Math.min(med, pos + 2); if (sil && med < pos) pos = Math.max(med, pos - 1); prog = Math.max(prog * 0.999, (pos + 1) / m);
+    }
+    return {
+      // 16 kHz samples, any length
+      push(x) { const nb = new Float32Array(buf.length + x.length); nb.set(buf); nb.set(x, buf.length); buf = nb;
+        while (buf.length >= L) { step(frame(buf.subarray(0, L))); buf = buf.slice(2 * HOP); } return prog; },
+      get prog() { return prog; }, get frames() { return i; }, get fit() { return fit; }
+    };
+  }
+  // per-syllable spectral distance between user take and reference, z-scored
+  function varnaDist(mu, mr, seg, speechU, speechR, raw) {
+    const n = mu.length, m = mr.length; if (!n || !m) return null;
+    const D = new Float32Array(n * m), B = new Uint8Array(n * m);
+    const dist = (i, j) => { let s = 0; const a = mu[i], b = mr[j]; for (let q = 0; q < 12; q++) { const d = a[q] - b[q]; s += d * d; } return Math.sqrt(s); };
+    const band = Math.max(80, Math.abs(n - m) + 60);
+    for (let i = 0; i < n; i++) for (let j = 0; j < m; j++) {
+      const idx = i * m + j; const jc = i * m / n;
+      if (Math.abs(j - jc) > band) { D[idx] = 1e30; continue; }
+      const c = dist(i, j);
+      if (i === 0 && j === 0) { D[idx] = c; continue; }
+      let best = 1e30, bb = 0;
+      if (i > 0 && D[idx - m] < best) { best = D[idx - m]; bb = 1; }
+      if (j > 0 && D[idx - 1] < best) { best = D[idx - 1]; bb = 2; }
+      if (i > 0 && j > 0 && D[idx - m - 1] <= best) { best = D[idx - m - 1]; bb = 3; }
+      D[idx] = best + c; B[idx] = bb;
+    }
+    const per = new Float32Array(n).fill(NaN), cnt = new Float32Array(n);
+    let i = n - 1, j = m - 1; const acc = new Float32Array(n);
+    while (i >= 0 && j >= 0) { acc[i] += dist(i, j); cnt[i]++; const b = B[i * m + j]; if (i === 0 && j === 0) break; if (b === 1) i--; else if (b === 2) j--; else { i--; j--; } }
+    for (let q = 0; q < n; q++) if (cnt[q]) per[q] = acc[q] / cnt[q];
+    // aggregate to syllables (frames are 2x hop)
+    const sy = seg.map(([s, e]) => { const v = []; for (let f = s; f < e; f += 2) { const q = f >> 1; if (q < n && !isNaN(per[q]) && speechU[f]) v.push(per[q]); } return v.length ? median(v) : NaN; });
+    if (raw) return sy;
+    const ok = sy.filter(v => !isNaN(v)), mu_ = median(ok), mad = median(ok.map(v => Math.abs(v - mu_))) * 1.4826 || 1;
+    return sy.map(v => isNaN(v) ? NaN : (v - mu_) / mad);
+  }
+
+
+  // ---------- Spectral shape per 10 ms frame (nasal murmur, hiss) ----------
+  function spec(x, n) {
+    const lowR = new Float32Array(n), hiR = new Float32Array(n), re = new Float64Array(512), im = new Float64Array(512), L = 400;
+    for (let f = 0; f < n; f++) {
+      const off = f * HOP; re.fill(0); im.fill(0);
+      for (let j = 0; j < L; j++) re[j] = (x[off + j] || 0) * (0.54 - 0.46 * Math.cos(2 * Math.PI * j / (L - 1)));
+      fft(re, im);
+      let lo = 0, hi = 0, tot = 1e-12;
+      for (let b = 2; b <= 256; b++) { const p = re[b] * re[b] + im[b] * im[b]; tot += p; if (b <= 13) lo += p; else if (b >= 96) hi += p; }  // <400 Hz, >3 kHz
+      lowR[f] = lo / tot; hiR[f] = hi / tot;
+    }
+    return { lowR, hiR };
+  }
+  // ---------- Long recordings: split a whole praśna recording across its passages ----------
+  // pieces: [{pi, units}] in reading order (text between stops). Returns {spans:[[f0,f1] per passage], quality, lead}
+  function segmentLong(F, pieces, nPass, opt = {}) {
+    const n = F.n, minp = 18, S = []; let r = 0, st = -1;
+    for (let f = 0; f < n; f++) { if (F.speech[f]) { if (st < 0) st = f; r = 0; } else { r++; if (r === minp && st >= 0) { S.push([st, f - minp + 1]); st = -1; } } }
+    if (st >= 0) S.push([st, n]);
+    let Sg = S.filter(s => s[1] - s[0] >= 8);
+    // speech in another voice — an announcer giving the title, a teacher's spoken remark — is not chanting of the text:
+    // a stretch whose pitch sits far from the chanters' own pitch is left out before matching
+    const other = [];
+    if (F.hz) {
+      const segSt = Sg.map(([a, b]) => { const v = []; for (let f = a; f < b; f++) if (F.hz[f] > 0) v.push(12 * Math.log2(F.hz[f] / 100)); return v.length >= 10 ? median(v) : NaN; });
+      // the chanters' pitch drifts over a long recording, so compare each stretch with the speech around it (two minutes each way)
+      const keep = Sg.map((s, i) => {
+        if (isNaN(segSt[i])) return true; const w = [];
+        for (let q = i - 1; q >= 0 && Sg[q][0] > s[0] - 12000; q--) if (!isNaN(segSt[q])) for (let k = 0; k < Math.min(30, Sg[q][1] - Sg[q][0]); k += 3) w.push(segSt[q]);
+        for (let q = i + 1; q < Sg.length && Sg[q][1] < s[1] + 12000; q++) if (!isNaN(segSt[q])) for (let k = 0; k < Math.min(30, Sg[q][1] - Sg[q][0]); k += 3) w.push(segSt[q]);
+        return w.length < 30 || Math.abs(segSt[i] - median(w)) <= 4;
+      });
+      // a short stretch too unvoiced to measure goes with the voice next to it, if that is within a second and a half
+      Sg.forEach((s, i) => { if (!isNaN(segSt[i])) return; let best = null, gap = 150;
+        for (const q of [i - 1, i + 1]) if (q >= 0 && q < Sg.length && !isNaN(segSt[q])) { const g = q < i ? s[0] - Sg[q][1] : Sg[q][0] - s[1]; if (g < gap) { gap = g; best = q; } }
+        if (best != null && !keep[best]) keep[i] = false; });
+      Sg = Sg.filter((s, i) => { if (!keep[i]) other.push(s); return keep[i]; });
+    }
+    // the user can say where the text begins (after a title, invocation or śānti that is not in the text)
+    if (opt.from > 0) Sg = Sg.filter(s => { const keep = s[1] > opt.from + 30; if (!keep) other.push(s); return keep; });
+    const sd = Sg.map(s => s[1] - s[0]), NS = Sg.length, NV = pieces.length;
+    if (!NS || !NV) return null;
+    const totU = pieces.reduce((a, v) => a + v.units, 0), totS = sd.reduce((a, b) => a + b, 0);
+    const SKIP = Math.min(60, Math.floor(NS / 4));
+    // The recording may leave out text (a missing anuvāka, an unchanted prose passage, a recording that stops early or starts late)
+    // and may hold speech that is not in the text (an invocation, a repeat, extra mantras). Both are allowed at a price that is
+    // well above what a matching piece costs, so they are used only where the durations really do not fit.
+    const T_ = (typeof globalThis !== "undefined" && globalThis.__SEGT) || {}, DELP_END = T_.de ?? 2, DELP_MID = T_.dm ?? 4, INS_MID = T_.im ?? 4, INS_END = 1.5, GAPW = T_.gw ?? 1.5;
+    const pstart = new Uint8Array(NV + 1), nextStart = new Int32Array(NV + 1).fill(NV), pAt = new Int32Array(NV + 1);
+    pieces.forEach((p, q) => { if (q === 0 || pieces[q - 1].pi !== p.pi) pstart[q] = 1; }); pstart[NV] = 1;
+    for (let q = NV - 1, nx = NV; q >= 0; q--) { nextStart[q] = nx; if (pstart[q]) nx = q; }
+    for (let q = 0, c = 0; q <= NV; q++) { if (pstart[q] && q > 0) c++; pAt[q] = c; }   // passages before piece q
+    const nP = pAt[NV];
+    function dp(tpuAt) {
+      const INF = 1e30, W = NS + 1, cost = new Float32Array((NV + 1) * W).fill(INF), bk = new Int32Array((NV + 1) * W);
+      for (let i = 0; i <= NV; i++) if (pstart[i]) for (let j = 0; j <= SKIP; j++) { cost[i * W + j] = pAt[i] * DELP_END + j * INS_END; bk[i * W + j] = -1; }
+      for (let i = 0; i <= NV; i++) for (let j = 0; j <= NS; j++) {
+        const c0 = cost[i * W + j]; if (c0 >= INF) continue;
+        // a whole passage left out of the recording
+        if (i < NV && pstart[i]) { const ni = nextStart[i], k = ni * W + j, c = c0 + DELP_MID; if (c < cost[k]) { cost[k] = c; bk[k] = -2 - i; } }
+        if (j < NS) { const k = i * W + j + 1, c = c0 + INS_MID; if (c < cost[k]) { cost[k] = c; bk[k] = 1; } }
+        if (i >= NV || j >= NS) continue;
+        let u = 0;
+        for (let a = 1; a <= 4 && i + a <= NV; a++) {
+          u += pieces[i + a - 1].units; let dur = 0;
+          let gp = 0;
+          for (let b = 1; b <= 6 && j + b <= NS; b++) {
+            dur += sd[j + b - 1]; const rr = Math.log(dur / (u * tpuAt(j)));
+            // a long silence inside one line is unusual: it more often ends an invocation ("hariḥ om") before the text begins
+            if (b > 1) gp += GAPW * Math.max(0, (Sg[j + b - 1][0] - Sg[j + b - 2][1]) / 100 - 1.2);
+            const c = c0 + 4 * rr * rr + (a - 1) * 0.6 + (b - 1) * 0.8 + gp, k = (i + a) * W + j + b;
+            if (c < cost[k]) { cost[k] = c; bk[k] = a * 16 + b; }
+          }
+        }
+      }
+      let best = INF, bi = NV, bj = NS;
+      for (let i = 0; i <= NV; i++) if (pstart[i]) for (let j = Math.max(0, NS - SKIP); j <= NS; j++) { const c = cost[i * W + j] + (nP - pAt[i]) * DELP_END + (NS - j) * INS_END; if (c < best) { best = c; bi = i; bj = j; } }
+      if (best >= INF) return null;
+      const groups = [], del = new Uint8Array(NV); for (let q = bi; q < NV; q++) del[q] = 1;
+      let i = bi, j = bj, fit = 0, fitD = 0;
+      while (i > 0 || j > 0) {
+        const k = bk[i * W + j];
+        if (k === -1) { for (let q = 0; q < i; q++) del[q] = 1; break; }
+        if (k <= -2) { const from = -2 - k; for (let q = from; q < i; q++) del[q] = 1; i = from; continue; }
+        const a = k >> 4, b = k & 15;
+        if (a && b) { let u = 0, d = 0; for (let q = i - a; q < i; q++) u += pieces[q].units; for (let q = j - b; q < j; q++) d += sd[q]; const rr = Math.log(d / (u * tpuAt(j - b))); fit += 4 * rr * rr + (a - 1) * 0.6 + (b - 1) * 0.8; fitD += 4 * rr * rr; groups.push([i - a, i, j - b, j]); }
+        i -= a; j -= b;
+      }
+      groups.reverse(); return { groups, best, fit, fitD, del };
+    }
+    // the tempo is not known in advance when the recording may cover only part of the text: try a range and keep the best
+    let R = null;
+    for (const f of [0.6, 0.75, 0.9, 1, 1.15, 1.35, 1.6, 2, 2.5]) { const r = dp(() => f * totS / totU); if (r && (!R || r.best < R.best)) R = r; }
+    if (!R) return null;
+    const loc = new Float64Array(NS);
+    R.groups.forEach(([i0, i1, j0, j1]) => { let u = 0; for (let q = i0; q < i1; q++) u += pieces[q].units; let d = 0; for (let q = j0; q < j1; q++) d += sd[q]; for (let q = j0; q < j1; q++) loc[q] = d / u; });
+    const sm = Array.from(loc).map((_, j) => { const w = []; for (let q = Math.max(0, j - 60); q < Math.min(NS, j + 60); q++) if (loc[q] > 0) w.push(loc[q]); return median(w) || totS / totU; });
+    R = dp(j => sm[j]) || R;
+    const spans = Array.from({ length: nPass }, () => [Infinity, -1]);
+    for (const [i0, i1, j0, j1] of R.groups) {
+      // pieces inside one speech group are shared out in proportion to their units
+      let u = 0; for (let q = i0; q < i1; q++) u += pieces[q].units;
+      const a = Sg[j0][0], b = Sg[j1 - 1][1]; let acc = 0;
+      for (let q = i0; q < i1; q++) {
+        const s0 = Math.round(a + (b - a) * acc / u); acc += pieces[q].units; const s1 = Math.round(a + (b - a) * acc / u);
+        const sp = spans[pieces[q].pi]; sp[0] = Math.min(sp[0], s0); sp[1] = Math.max(sp[1], s1);
+      }
+    }
+    // a passage gets a span only if every one of its pieces was found in the recording
+    const missing = new Set(); pieces.forEach((p, q) => { if (R.del[q]) missing.add(p.pi); });
+    for (const pi of missing) spans[pi] = [Infinity, -1];
+    return { spans, quality: R.groups.length ? R.fit / R.groups.length : 9, qdur: R.groups.length ? R.fitD / R.groups.length : 9, lead: R.groups.length ? Sg[R.groups[0][2]][0] : 0, groups: R.groups.length, sps: (() => { let S = 0, n = 0; spans.forEach(([a, b], i) => { if (b < 0) return; for (let f = a; f < b; f++) S += F.speech[f] ? 1 : 0; n += pieces.filter(x => x.pi === i).reduce((q, x) => q + (x.syl || 0), 0); }); return n ? S / 100 / n : 0; })(), cutFrac: pieces.filter(x => x.cut).length / Math.max(1, pieces.length), SG: Sg.slice(0, 40).map(([a, b]) => [a, b]), G: R.groups.map(([i0, i1, j0, j1]) => [i0, i1, Sg[j0][0], Sg[j1 - 1][1]]), missing: [...missing].sort((a, b) => a - b), other: other.map(([a, b]) => [a, b]), cover: 1 - R.del.reduce((a, b) => a + b, 0) / NV };
+  }
+  function pieces(texts) {   // split passages at stops into pieces with mātrā units
+    const out = [];
+    // a stretch with no daṇḍa inside it (a Saṁhitā pañcāśat has one only at its end) is cut at commas, then between words,
+    // into pieces of about 24 mātrās, so that its many breaths can be matched one group at a time
+    const U = s => { const P = parse(s); return P.syl.reduce((a, x) => a + x.units, 0); }, NS = s => parse(s).syl.length;
+    texts.forEach((t, pi) => t.split(/(?<=[।॥])/).forEach(s => {
+      const u = U(s); if (!u) return;
+      if (u <= 45) { out.push({ pi, units: u, syl: NS(s) }); return; }
+      const words = s.split(/(?<=,)\s*|\s+/).filter(w => w.trim()), wu = words.map(U), wn = words.map(NS), n = Math.max(2, Math.round(u / 24)), step = u / n;
+      let acc = 0, cur = 0, cs = 0;
+      wu.forEach((x, k) => { cur += x; acc += x; cs += wn[k]; if (k === wu.length - 1 || (acc >= step * (out.filter(o => o.pi === pi && o.split === s.length).length + 1) && cur >= 12)) { out.push({ pi, units: cur, syl: cs, split: s.length }); cur = 0; cs = 0; } });
+      if (cur) out.push({ pi, units: cur, syl: cs, split: s.length });
+    }));
+    return out.map(o => ({ pi: o.pi, units: o.units, syl: o.syl, cut: !!o.split }));
+  }
+  // ---------- Guide schedule (synthetic svara contour) ----------
+  function schedule(P, i0, i1, secPerUnit) {
+    const out = []; let t = 0;
+    for (let k = i0; k <= i1; k++) {
+      const a = P.syl[k], d = a.units * secPerUnit;
+      out.push({ k, t0: t, t1: t + d, svara: a.svara });
+      t += d;
+      if (k < i1 && a.pauseAfter) t += a.pauseAfter === 2 ? secPerUnit * 3 : secPerUnit * 1.6;
+    }
+    return { items: out, total: t };
+  }
+
+  const TIPS = {
+    L_high: ['Anudātta not low enough', 'An anudātta (line below) sits clearly below your reference note. Drop to it fully, but keep the voice open.'],
+    L_deep: ['Anudātta far too deep', 'Going lower through a run of anudāttas, and starting a sentence low, is the sampradāya and is accepted; this one dropped much further than that. Keep it within reach of the reference note.'],
+    H_low: ['Svarita not raised', 'Lift the svarita (stroke above) clearly above the reference note, then come back down for the next syllable.'],
+    M_high: ['Unmarked syllable rose', 'Udātta and pracaya syllables stay level on your reference note. Don’t let them creep up into svarita.'],
+    M_low: ['Unmarked syllable dropped', 'Come back up to the reference note after an anudātta. An unmarked syllable is not low.'],
+    unvoiced: ['Vowel not clearly voiced', 'The vowel was too soft or breathy to hear its pitch. Give it full voice.'],
+    wobble: ['Note wavered', 'Hold the pitch steady through the vowel. Sāma is evenness: no shaking or sliding.'],
+    short_long: ['Dīrgha cut short', 'A long vowel gets two mātrās, about twice a short one (TP 1.35). At the end of a sentence many teachers hold it to about 2½; that is accepted.'],
+    short: ['Syllable rushed', 'Give this syllable its full mātrā. Don’t clip it to hurry on.'],
+    long_short: ['Hrasva stretched', 'A short vowel gets one mātrā. Stretching it changes the word.'],
+    long: ['Syllable held too long', 'Release on time. The next syllable should follow without lingering.'],
+    weak: ['Syllable swallowed', 'Keep breath support through to the end of the word. Each akṣara needs its full force (balam).'],
+    loud: ['Syllable forced', 'Svarita is pitch, not volume. Keep the force even with the neighbouring syllables. (A sharper svarita at the end of a sentence is the sampradāya and is accepted.)'],
+    nas_missing: ['Anusvāra may be weak', 'Close the syllable with a clear nasal hum. Don’t end on the bare vowel.'],
+    gum_short: ['ꣳ (gum) too short', 'In the Taittirīya tradition ꣳ is sounded as “gum” and takes about an extra mātrā. Give it its full length.'],
+    anun_missing: ['Anunāsika may be missing', 'Let the sound pass through the nose (ँ), smoothly and without a hard stop.'],
+    vir_missing: ['Final consonant may be dropped', 'The virāma consonant at the end of the word must be sounded: close on it cleanly.'],
+    extra_vowel: ['Vowel added after the virāma', 'Stop on the consonant. Don’t add a vowel after it (जिन्वतम्, not “jinvatama”).'],
+    jihva_missing: ['Jihvāmūlīya missing', 'Before क / ख the visarga becomes h’ (jihvāmūlīya): a soft breath at the back of the mouth, about a mātrā long, then the consonant.'],
+    upadh_missing: ['Upadhmānīya missing', 'Before प / फ the visarga becomes f’ (upadhmānīya): a soft breath between the lips, about a mātrā long, then the consonant.'],
+    viralam_merged: ['Viralam not observed', 'At the VedaVMS period, close the consonant fully and separately before the next letter. Don’t run them together.'],
+    junction_break: ['Sandhi broken by a pause', 'In saṁhitā these words are joined by sandhi. Carry straight through without a gap.'],
+    gem_short: ['Doubled consonant not held', 'A doubled consonant (स्स, त्त …) is held about twice as long as a single one.'],
+    break: ['Unexpected break', 'The saṃhitā flows unbroken until the avasāna (। or ॥). Take breath only there.'],
+    diff: ['Differs from the reference', 'This akṣara sounds different from the reference recording. Listen to both and match the articulation.'],
+  };
+
+  // the Taittirīya Prātiśākhya (ed. V. Venkatarama Sharma, Madras 1930, with Māhiṣeya's Padakramasadana): the sūtra behind each
+  // kind of mistake. a = adhyāya.sūtra, p = printed page; s = the sūtra; en = its sense, from Māhiṣeya's gloss.
+  const TP = {
+    udatta: { a: '1.38', p: 10, s: 'उच्चैरुदात्तः', en: 'A vowel sounded high is udātta.' },
+    anudatta: { a: '1.39', p: 11, s: 'नीचैरनुदात्तः', en: 'A vowel sounded low is anudātta.' },
+    svarita: { a: '1.40', p: 11, s: 'समाहारः स्वरितः', en: 'Svarita is the joining of the two, udātta and anudātta, in one vowel.' },
+    svaritaHi: { a: '1.41', p: 11, s: 'तस्यादिरुच्चैस्तरामुदात्तादनन्तरे यावदर्धꣳ ह्रस्वस्य', en: 'Its beginning is higher still, for half a short vowel, right after an udātta (then it falls).' },
+    udattaSama: { a: '1.42', p: 11, s: 'उदात्तसमः शेषः', en: 'The rest of the svarita is level with the udātta.' },
+    svaritAfter: { a: '14.29', p: 10, s: 'उदात्तात्परोऽनुदात्तः स्वरितम्', en: 'An anudātta after an udātta becomes svarita. (Quoted by Māhiṣeya on 1.38.)' },
+    pracaya: { a: '21.10', p: 174, s: 'स्वरितात्संहितायामनुदात्तानां प्रचय उदात्तश्रुतिः', en: 'After a svarita, in saṃhitā, the anudāttas that follow are pracaya: they are heard at the udātta pitch.' },
+    pracayNot: { a: '21.11', p: 174, s: 'नोदात्तस्वरितपरः', en: 'Not an anudātta that comes right before an udātta or svarita: that one stays low.' },
+    uccaih: { a: '22.9', p: 178, s: 'आयामो दारुण्यमणुता खस्येत्युच्चैःकराणि शब्दस्य', en: 'What makes a sound high: tension (of the body), firmness (of the limbs), narrowing of the throat.' },
+    nicaih: { a: '22.10', p: 179, s: 'अन्ववसर्गो मार्दवमुरुता खस्येति नीचैःकराणि', en: 'What makes it low: relaxing (of the body), softness (of the limbs), widening of the throat.' },
+    hrasva: { a: '1.32–33', p: 9, s: 'अकारश्च ॥ तेन च समानकालस्वरः', en: 'A is short (hrasva), and so is any vowel of the same time — one mātrā.' },
+    dirgha: { a: '1.35', p: 10, s: 'द्विस्तावान् दीर्घः', en: 'Twice as long is dīrgha — two mātrās.' },
+    pluta: { a: '1.36', p: 10, s: 'त्रिः प्लुतः', en: 'Three times is pluta — three mātrās.' },
+    vyanjana: { a: '1.37', p: 10, s: 'ह्रस्वार्धकालं व्यञ्जनम्', en: 'A consonant takes half the time of a short vowel.' },
+    jihva: { a: '2.44', p: 26, s: 'स्पर्शस्थानेषूष्माण आनुपूर्व्येण', en: 'The ūṣmans take, in order, the places of the stops: the jihvāmūlīya is at the place of the k-row, the upadhmānīya at the place of the p-row.' },
+    visarga: { a: '2.46', p: 26, s: 'कण्ठस्थानौ हकार-विसर्जनीयौ', en: 'h and visarga are sounded in the throat.' },
+    dvitva: { a: '14.1', p: 137, s: 'स्वरपूर्वं व्यञ्जनं द्विवर्णं व्यञ्जनपरम्', en: 'A consonant after a vowel and before a consonant becomes double.' },
+    ekaprana: { a: '5.1', p: null, s: 'अथ संहितायामेकप्राणभावे', en: 'In saṃhitā, [words] come together in one breath. (Quoted by Māhiṣeya on 22.6.)' },
+    anusvaraAgama: { a: '15.4', p: 147, s: 'श्वादिषु चैकपद ऊष्मपरः', en: 'In śvā- and the like, within one word, before an ūṣman, an anusvāra is added.' },
+  };
+  const TPR = {
+    L_high: ['anudatta', 'nicaih'], L_deep: ['anudatta'], H_low: ['svarita', 'svaritaHi', 'svaritAfter'],
+    M_high: ['pracaya', 'udattaSama'], M_low: ['pracaya', 'pracayNot', 'uccaih'],
+    short_long: ['dirgha'], long_short: ['hrasva'], short: ['hrasva', 'dirgha'], long: ['hrasva'],
+    jihva_missing: ['jihva', 'visarga'], upadh_missing: ['jihva', 'visarga'],
+    gem_short: ['dvitva', 'vyanjana'], junction_break: ['ekaprana'], break: ['ekaprana'],
+    extra_vowel: ['vyanjana'], loud: ['svarita'],
+  };
+  const ANGA = {
+    varna: ['वर्णः', 'Varṇa', 'Correct sounds: place and manner of each letter'],
+    svara: ['स्वरः', 'Svara', 'Accent pitch: anudātta, udātta, svarita'],
+    matra: ['मात्रा', 'Mātrā', 'Duration: hrasva 1, dīrgha 2, pluta 3'],
+    balam: ['बलम्', 'Balam', 'Force: even, supported effort'],
+    sama: ['साम', 'Sāma', 'Evenness: steady pitch and tempo'],
+    santana: ['सन्तानः', 'Santāna', 'Continuity: unbroken flow to the avasāna'],
+    anusvara: ['अनुस्वारः', 'Anusvāra', 'Nasal close, and full length for “gum”'],
+    anunasika: ['अनुनासिकः', 'Anunāsika', 'Nasalised, without a hard stop'],
+    virama: ['विरामः', 'Virāma', 'Final consonants sounded, no added vowel'],
+    sandhi: ['सन्धिः', 'Sandhi', 'Visarga as h’ / f’, joined words unbroken, doubled consonants held'],
+  };
+  return { TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
+})();
+if (typeof module !== 'undefined') module.exports = Core;
+
+</script>
+<script>
+const DAS=[{"id": "tb-1.1.1.1", "text": "ब्रह्म॒ सन्ध॑त्तं॒ तन्मे॑ जिन्वतम् । क्ष॒त्रꣳ सन्ध॑त्तं॒ तन्मे॑ जिन्वतम् । इष॒ꣳ॒ सन्ध॑त्तं॒ तां मे॑ जिन्वतम् । ऊर्ज॒ꣳ॒ सन्ध॑त्तं॒ तां मे॑ जिन्वतम् । र॒यिꣳ सन्ध॑त्तं॒ तां मे॑ जिन्वतम् । पुष्टि॒ꣳ॒ सन्ध॑त्तं॒ तां मे॑ जिन्वतम् । प्र॒जाꣳ सन्ध॑त्तं॒ तां मे॑ जिन्वतम् । प॒शून् थ्सन्ध॑त्तं॒ तान्मे॑ जिन्वतम् ॥ स्तु॒तो॑ऽसि॒ जन॑धाः । दे॒वास्त्वा॑ शुक्र॒पाः प्रण॑यन्तु ॥"}, {"id": "tb-1.1.2.1", "text": "कृत्ति॑कास्व॒ग्निमाद॑धीत । ए॒तद्वा अ॒ग्नेर् नक्ष॑त्रम् । यत् कृत्ति॑काः । स्वाया॑मे॒वैनं॑ दे॒वता॑यामा॒धाय॑ । ब्र॒ह्म॒व॒र्च॒सी भ॑वति ॥ मुखं॒ ँवा ए॒तन्नक्ष॑त्राणाम् । यत् कृत्ति॑काः । यः कृत्ति॑कास्व॒ग्निमा॑ध॒त्ते । मुख्य॑ ए॒व भ॑वति ॥ अथो॒ खलु॑ ।"}, {"id": "tb-1.1.2.2", "text": "अ॒ग्नि॒न॒क्ष॒त्रमित्यप॑चायन्ति । गृ॒हान्.ह॒ दाहु॑को भवति ॥ प्र॒जाप॑ती रोहि॒ण्याम॒ग्निम॑सृजत । तं दे॒वा रो॑हि॒ण्यामाद॑धत । ततो॒ वै ते सर्वा॒न् रोहा॑नरोहन्न् । तद्रो॑हि॒ण्यै रो॑हिणि॒त्वम् । यो रो॑हि॒ण्याम॒ग्निमा॑ध॒त्ते । ऋ॒ध्नोत्ये॒व । सर्वा॒न् रोहा᳚न्रोहति ॥ दे॒वा वै भ॒द्राः सन्तो॒ऽग्निमाधि॑थ्सन्त ।"}, {"id": "tb-1.1.2.3", "text": "तेषा॒मना॑हितो॒ ऽग्निरासी᳚त् । अथै᳚भ्यो वा॒मं ँवस्वपा᳚क्रामत् । ते पुन॑र्वस्वो॒राद॑धत । ततो॒ वै तान्. वा॒मं ँवसू॒पाव॑र्तत । यः पु॒रा भ॒द्रः सन्पापी॑या॒न् थ्स्यात् । स पुन॑र्वस्वोर॒ग्निमाद॑धीत । पुन॑रे॒वैनं॑ ँवा॒मं ँवसू॒पाव॑र्तते । भ॒द्रो भ॑वति ॥ यः का॒मये॑त॒ दान॑कामा मे प्र॒जाः स्यु॒रिति॑ । स पूर्व॑योः॒ फल्गु॑न्योर॒ग्निमाद॑धीत ।"}, {"id": "tb-1.1.2.4", "text": "अ॒र्य॒म्णो वा ए॒तन्नक्ष॑त्रम् । यत्पूर्वे॒ फल्गु॑नी । अ॒र्य॒मेति॒ तमा॑हु॒र्यो ददा॑ति । दान॑कामा अस्मै प्र॒जा भ॑वन्ति ॥ यः का॒मये॑त भ॒गी स्या॒मिति॑ । स उत्त॑रयोः॒ फल्गु॑न्योर॒ग्निमाद॑धीत । भग॑स्य॒ वा ए॒तन्नक्ष॑त्रम् । यदुत्त॑रे॒ फल्गु॑नी । भ॒ग्ये॑व भ॑वति ॥ का॒ल॒क॒ञ्जा वै नामासु॑रा आसन्न् ।"}, {"id": "tb-2.5.1.1", "text": "प्रा॒णो र॑क्षति॒ विश्व॒मेज॑त् । इर्यो॑ भू॒त्वा ब॑हु॒धा ब॒हूनि॑ । स इथ्सर्वं॒ ँव्या॑नशे ॥ यो दे॒वो दे॒वेषु॑ वि॒भूर॒न्तः । आवृ॑दू॒दात् क्षेत्रिय॑द्ध्व॒गद् वृषा᳚ । तमित् प्रा॒णं मन॒सो प॑शिक्षत । अग्रं॑ दे॒वाना॑मि॒दम॑त्तु नो ह॒विः ॥ मन॑स॒श्चित्ते॒दम् । भू॒तं भव्यं॑ च गुप्यते । तद्धि दे॒वेष्व॑ग्रि॒यम् ॥"}, {"id": "tb-2.5.1.2", "text": "आ न॑ एतु पुरश्च॒रम् । स॒ह दे॒वैरि॒मꣳ हव᳚म् । मनः॒ श्रेय॑सि श्रेयसि । कर्म॑न्. य॒ज्ञप॑तिं॒ दध॑त् ॥ जु॒षतां᳚ मे॒ वागि॒दꣳ ह॒विः । वि॒राड्दे॒वी पु॒रोहि॑ता । ह॒व्य॒वाडन॑पायिनी ॥ यया॑ रू॒पाणि॑ बहु॒धा वद॑न्ति । पेशाꣳ॑सि दे॒वाः प॑र॒मे ज॒नित्रे᳚ । सा नो॑ वि॒राडन॑पस्फुरन्ती ।"}, {"id": "tb-2.5.2.1", "text": "उ॒देहि॑ वाजि॒न्यो अ॑स्य॒प्स्व॑न्तः । इ॒दꣳ रा॒ष्ट्रमावि॑श सू॒नृता॑वत् । यो रोहि॑तो॒ विश्व॑मि॒दं ज॒जान॑ । स नो॑ रा॒ष्ट्रेषु॒ सुधि॑तान्दधातु ॥ रोहꣳ॑ रोह॒ꣳ॒ रोहि॑त॒ आरु॑रोह । प्र॒जाभि॒र्वृद्धिं॑ ज॒नुषा॑मु॒पस्थ᳚म् । ताभिः॒ सꣳर॑ब्धो अविद॒ थ्षडु॒र्वीः । गा॒तुं प्र॒पश्य॑न्नि॒ह रा॒ष्ट्रमाहाः᳚ ॥ आहा॑र्.षीद्रा॒ष्ट्रमि॒ह रोहि॑तः । मृधो॒ व्या᳚स्थ॒दभ॑यं नो अस्तु ।"}, {"id": "ta-1.1.2", "text": "अ॒ग्निर्वा॒युश्च॒ सूर्य॑श्च । स॒ह स॑ञ्चस्क॒रर्द्धि॑या ॥ वा॒य्वश्वा॑ रश्मि॒पत॑यः । मरी᳚च्यात्मानो॒ अद्रु॑हः । दे॒वीर् भु॑वन॒ सूव॑रीः । पु॒त्र॒व॒त्वाय॑ मे सुत ॥ महानाम्नीर् म॑हामा॒नाः । म॒ह॒सो म॑हसः॒ स्वः॑ । दे॒वीः प॑र्जन्य॒ सूव॑रीः । पु॒त्र॒व॒त्वाय॑ मे सुत ॥"}, {"id": "ta-1.1.3", "text": "अ॒पाश्न्यु॑ष्णिम॒पा रक्षः॑ । अ॒पाश्न्यु॑ष्णिम॒पा रघं᳚ । अपा᳚घ्रा॒मप॑ चा॒वर्तिं᳚ । अप॑ दे॒वीरि॒तो हि॑त ॥ वज्रं॑ दे॒वीरजी॑ताꣴश्च । भुव॑नं देव॒सूव॑रीः । आ॒दि॒त्यानदि॑तिं दे॒वीं । योनि॑नोर्द्ध्वमु॒दीष॑त ॥ शि॒वा नः॒ शन्त॑मा भवन्तु । दि॒व्या आप॒ ओष॑धयः । सु॒मृ॒डी॒का सर॑स्वति । मा ते॒ व्यो॑म स॒न्दृशि॑ ॥"}, {"id": "ta-1.2.1", "text": "स्मृतिः॑ प्र॒त्यक्ष॑मैति॒ह्यं᳚ । अनु॑मानश्चतुष्ट॒यं । ए॒तैरादि॑त्यमण्डलं । सर्वै॑रेव॒ विधा᳚स्यते ॥ सूर्यो॒ मरी॑चि॒माद॑त्ते । सर्वस्मा᳚द् भुव॑नाद॒धि । तस्याः पाकवि॑शेषे॒ण । स्मृ॒तं का॑ल वि॒शेष॑णं ॥ न॒दीव॒ प्रभ॑वात् का॒चित् । अ॒क्षय्या᳚थ् स्यन्द॒ते य॑था ।"}, {"id": "ta-1.2.2", "text": "तान्नद्योऽभि स॑माय॒न्ति । सो॒रुः सती॑ न नि॒वर्त॑ते ॥ ए॒वन्ना॒ना स॑मुत्था॒नाः । का॒लाः स॑म्ँवथ्स॒रꣴ श्रि॑ताः । अणुशश्च म॑हश॒श्च । सर्वे॑ समव॒यन्त्रि॑ तं ॥ स तैः᳚ स॒र्वैः स॑मावि॒ष्टः । ऊ॒रुः स॑न्न नि॒वर्त॑ते । अधिसम्ँवथ्स॑रं ँवि॒द्यात् । तदेव॑ लक्ष॒णे ॥"}, {"id": "ts-1.1.1.1", "text": "इ॒षे त्वो॒र्जे त्वा॑, वा॒यवः॑ स्थोपा॒यवः॑ स्थ दे॒वो वः॑ सवि॒ता प्रार्प॑यतु॒ श्रेष्ठ॑तमाय॒ कर्म॑ण॒ आ प्या॑यद्ध्वमघ्निया देवभा॒गमूर्ज॑स्वतीः॒ पय॑स्वतीः प्र॒जाव॑तीरनमी॒वा अ॑य॒क्ष्मा मा वः॑ स्ते॒न ई॑शत॒ मा ऽघशꣳ॑सो रु॒द्रस्य॑ हे॒तिः परि॑ वो वृणक्तु ध्रु॒वा अ॒स्मिन् गोप॑तौ स्यात ब॒ह्वीर् यज॑मानस्य प॒शून् पा॑हि ॥"}];
+const WK="const ORT='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/',HF='https://huggingface.co/gnumanth/sushrota-sanskrit-asr-onnx/resolve/d320b7aada7f844b2c78d4f6c935aba77d0327a0/';\nconst FILES=[['preprocessor.onnx',152338,'aab44917d3d894b2cfa84cffb8ac7ebe04c51540b3f3d565e6a7dc6e2630f859'],['sushrota_sanskrit_ctc_int8.onnx',187484189,'6a52c782ecbc3cfc389eac2832d069677c587b6693c2ca4e68ea7ad7d59f3e64']];\nconst SU=[\"<blank>\", \"<unk>\", \"्य\", \"्र\", \"्त\", \"्व\", \"▁स\", \"▁प\", \"▁त\", \"▁व\", \"ान\", \"र्\", \"ति\", \"म्\", \"▁क\", \"▁न\", \"त्\", \"्या\", \"ित\", \"▁अ\", \"न्\", \"मा\", \"▁य\", \"▁प्र\", \"▁द\", \"▁च\", \"▁म\", \"ार\", \"ाद\", \"ष्\", \"▁श\", \"स्य\", \"क्\", \"▁भ\", \"▁वि\", \"न्त\", \"स्त\", \"क्ष\", \"त्व\", \"ाव\", \"त्र\", \"▁इ\", \"ाय\", \"स्\", \"द्\", \"ां\", \"ेन\", \"्च\", \"र्व\", \"▁१\", \"ाम\", \"ते\", \"त्त\", \"प्र\", \"वि\", \"त्य\", \"क्त\", \"▁ज\", \"रा\", \"▁ग\", \"ेव\", \"▁ह\", \"▁ब\", \"र्थ\", \"नि\", \"ङ्\", \"▁ए\", \"ाप\", \"ष्ट\", \"ना\", \"या\", \"▁२\", \"मि\", \"न्द\", \"ेष\", \"्ञ\", \"ता\", \"▁आ\", \"श्च\", \"द्ध\", \"ुर\", \"िक\", \"यो\", \"भि\", \"पि\", \"▁र\", \"ात्\", \"था\", \"▁उ\", \"▁नि\", \"रि\", \"ान्\", \"▁०\", \"च्\", \"वा\", \"▁इति\", \"ज्ञ\", \"▁स्व\", \"तः\", \"मु\", \"▁वा\", \"दा\", \"▁सर्व\", \"दि\", \"ङ्ग\", \"▁ध\", \"ाः\", \"नु\", \"▁३\", \"र्त\", \"र्म\", \"ेद\", \"ूप\", \"तो\", \"ती\", \"ाध\", \"च्छ\", \"▁ल\", \"्म\", \"ाल\", \"ैव\", \"ान्त\", \"कार\", \"ेश\", \"न्य\", \"ास\", \"मान\", \"तु\", \"ये\", \"्रि\", \"▁एव\", \"द्व\", \"भाव\", \"▁भव\", \"्यं\", \"▁सु\", \"्रह\", \"▁पु\", \"▁४\", \"ग्\", \"▁श्र\", \"ने\", \"ादि\", \"ोऽ\", \"कृ\", \"ेण\", \"▁पर\", \"रण\", \"ानि\", \"ाह\", \"ाण\", \"द्य\", \"न्न\", \"ञ्च\", \"न्ध\", \"▁मह\", \"ब्\", \"ष्ठ\", \"▁सं\", \"सि\", \"्वा\", \"व्य\", \"ोप\", \"्\", \"▁\", \"ा\", \"त\", \"र\", \"ि\", \"य\", \"व\", \"न\", \"म\", \"स\", \"प\", \"े\", \"द\", \"क\", \"ु\", \"ं\", \"ो\", \"ः\", \"श\", \"ष\", \"च\", \"भ\", \"ह\", \"ध\", \"ण\", \"ग\", \"॒\", \"ी\", \"ज\", \"ल\", \"थ\", \"॑\", \"ृ\", \"अ\", \"ू\", \"ै\", \"ब\", \"१\", \"इ\", \"२\", \"ट\", \"०\", \"ञ\", \"ऽ\", \"३\", \"ङ\", \"ए\", \"ौ\", \"४\", \"ख\", \"आ\", \"५\", \"६\", \"उ\", \"७\", \"छ\", \"ड\", \"८\", \"९\", \"ठ\", \"घ\", \"फ\", \"ॐ\", \"ऋ\", \"ढ\", \"ई\", \"ँ\", \"ओ\", \"ऊ\", \"ऐ\", \"॰\", \"ळ\", \"ॄ\", \"़\", \"झ\", \"औ\", \"ॢ\", \"ॉ\", \"ॆ\", \"ऱ\", \"ऌ\", \"ऎ\", \"ॊ\", \"ॠ\", \"ॅ\", \"ऴ\", \"ऩ\", \"ऑ\", \"ॡ\", \"ऍ\", \"ॣ\", \"ऒ\", \"ॖ\"];let pre,asr;\nasync function get(i,store){const [n,size,sha]=FILES[i],u=HF+n;const prog=d=>postMessage({p:Math.min(.999,(FILES.slice(0,i).reduce((a,f)=>a+f[1],0)+d)/(FILES[0][1]+FILES[1][1]))});\n let r=store&&await store.match(u),hit=!!r;if(!r){r=await fetch(u);if(!r.ok)throw Error('the model could not be fetched ('+r.status+')')}\n const b=new Uint8Array(size),rd=r.body.getReader();let o=0;for(;;){const {done,value}=await rd.read();if(done)break;if(o+value.length>size)throw Error('the file has the wrong size');b.set(value,o);o+=value.length;prog(o)}if(o!==size)throw Error('the file came incomplete; please try again');\n const h=[...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(x=>x.toString(16).padStart(2,'0')).join('');if(h!==sha){if(store)await store.delete(u);throw Error('the file is not the one tested')}\n let kept=hit;if(!hit&&store)try{await store.put(u,new Response(b));kept=true}catch{}return {b,hit,kept}}\nconst lsm=(E,T,V)=>{for(let t=0;t<T;t++){let m=-1e9;for(let v=0;v<V;v++)m=Math.max(m,E[t*V+v]);let s=0;for(let v=0;v<V;v++)s+=Math.exp(E[t*V+v]-m);s=m+Math.log(s);for(let v=0;v<V;v++)E[t*V+v]-=s}return E};\nasync function emit(x){const f=await pre.run({audio_signal:new ort.Tensor('float32',x,[1,x.length]),length:new ort.Tensor('int64',BigInt64Array.from([BigInt(x.length)]),[1])});const k=pre.outputNames,r=await asr.run({[asr.inputNames[0]]:f[k[0]],[asr.inputNames[1]]:f[k[1]]});const o=r[asr.outputNames[0]];return {E:lsm(Float32Array.from(o.data),o.dims[1],o.dims[2]),T:o.dims[1],V:o.dims[2]}}\nfunction nodes(syl){const ix=new Map();SU.forEach((t,i)=>ix.has(t)||ix.set(t,i));const L=Math.max(...SU.map(t=>t.length));let s='',own=[],st=true;syl.forEach((a,k)=>{let t=a.t.replace(/[ꣳꣴँ]/g,'ं').replace(/[^अ-हा-ौ्ंःृऋॄऌ]/g,'');if(st){t='▁'+t}s+=t;for(let i=0;i<t.length;i++)own.push(k);st=a.wordEnd});\n const N=[];for(let i=0;i<s.length;i++){let one=false;for(let n=1;n<=L&&i+n<=s.length;n++){const w=s.slice(i,i+n);if(ix.has(w)&&w!=='<blank>'&&w!=='<unk>'){N.push([i,i+n,ix.get(w)]);if(n===1)one=true}}if(!one||s[i]==='▁')N.push([i,i+1,-1])}return {N,own}}\nfunction viterbi(E,T,V,N,own){const P=own.length,M=N.length,NI=-1e9,ends=Array.from({length:P+1},()=>[]);N.forEach((n,m)=>ends[n[1]].push(m));let nd=new Float64Array(M).fill(NI),bl=new Float64Array(P+1).fill(NI);bl[0]=0;const Bn=new Int32Array(T*M),Bb=new Int32Array(T*(P+1)),em=new Float64Array(P+1),am=new Int32Array(P+1);\n for(let t=0;t<T;t++){for(let p=0;p<=P;p++){let b=NI,a=-1;for(const m of ends[p])if(nd[m]>b){b=nd[m];a=m}em[p]=b;am[p]=a}const n2=new Float64Array(M),b2=new Float64Array(P+1);\n  for(let m=0;m<M;m++){const [s,,k]=N[m],pen=k<0?-3:0;let v=nd[m],q=-1;if(bl[s]+pen>v){v=bl[s]+pen;q=-2}if(am[s]>=0&&N[am[s]][2]!==k&&em[s]+pen>v){v=em[s]+pen;q=am[s]}n2[m]=v+E[t*V+(k<0?0:k)];Bn[t*M+m]=q}\n  for(let p=0;p<=P;p++){const g=em[p]>bl[p];b2[p]=(g?em[p]:bl[p])+E[t*V];Bb[t*(P+1)+p]=g?am[p]:-1}nd=n2;bl=b2}\n let node=-1,pos=P,b=NI;for(const m of ends[P])if(nd[m]>b){b=nd[m];node=m}if(bl[P]>=b){b=bl[P];node=-1}if(b<-1e8)return {on:[],fit:-9};const ent=new Array(P).fill(null);\n for(let t=T-1;t>=0;t--){if(node>=0){const q=Bn[t*M+node];if(q===-1)continue;for(let c=N[node][0];c<N[node][1];c++)ent[c]=t;pos=N[node][0];node=q===-2?-1:q}else{const q=Bb[t*(P+1)+pos];if(q>=0)node=q}}\n const on=[];own.forEach((k,c)=>{if(ent[c]!=null&&(on[k]==null||ent[c]*.04<on[k]))on[k]=ent[c]*.04});return {on,fit:b/T}}\nonmessage=async e=>{try{const m=e.data;if(m.load){let store=null;try{store=await caches.open('ss-speech-test');if(navigator.storage?.persist)await navigator.storage.persist().catch(()=>0)}catch{}\n  const t=performance.now();importScripts(ORT+'ort.wasm.min.js');ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths=ORT;let a=await get(0,store),b=await get(1,store),f=(performance.now()-t)/1000,hit=b.hit,kept=b.kept;postMessage({p:1});const t1=performance.now(),o={executionProviders:['wasm']};\n  pre=await ort.InferenceSession.create(a.b,o);a=null;asr=await ort.InferenceSession.create(b.b,o);b=null;postMessage({ready:1,fetch:f,start:(performance.now()-t1)/1000,cache:hit,kept});return}\n const t=performance.now(),x=m.x,W=16*16000,C=3*16000,H=640,parts=Math.max(1,Math.ceil((x.length-4*16000)/W));let all=[],V=0,T=0;\n for(let i=0;i<parts;i++){postMessage({part:[i+1,parts]});const a=i*W,z=i===parts-1?x.length:a+W,l=Math.max(0,a-C),r=Math.min(x.length,z+C),q=await emit(x.slice(l,r));V=q.V;const k0=(a-l)/H,k1=i===parts-1?q.T:k0+(z-a)/H;all.push(q.E.subarray(k0*V,k1*V));T+=k1-k0}\n const E=new Float32Array(T*V);let o=0;for(const p of all){E.set(p,o);o+=p.length}const {N,own}=nodes(m.syl),v=viterbi(E,T,V,N,own);postMessage({done:1,on:Array.from(v.on,z=>z??null),fit:v.fit,sec:(performance.now()-t)/1000})}catch(x){postMessage({err:String(x&&x.message||x)})}};\n";
+const $=i=>document.getElementById(i),LS={g(k){try{return localStorage.getItem(k)}catch{return null}},s(k,v){try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch{}}};
+const last=LS.g('ss-speech-step');if(last){$('crash').hidden=false;$('crash').textContent='Last time the page stopped while '+last+'. If you did not close it yourself, this device probably ran out of memory. Please tell Claude.';LS.s('ss-speech-step',null)}
+let W,ready=false,busy=false,loadInfo={},P,segs={},mode='S',els=[],rec=null,out={};
+const ui=()=>{const o=ready&&!busy;$('rec').disabled=!(o||rec);$('fl').classList.toggle('off',!o||!!rec);$('pick').disabled=busy||!!rec};
+DAS.forEach((d,i)=>$('pick').add(new Option(d.id.toUpperCase().replace('-',' '),i)));
+function show(){const d=DAS[$('pick').value];P=Core.parse(d.text);$('txt').textContent='';els=P.syl.map(a=>{const s=document.createElement('span');s.textContent=a.t;$('txt').append(s,a.pauseAfter?' । ':a.wordEnd?' ':'');return s});$('res').hidden=true;$('rs').textContent=''}
+$('pick').onchange=show;show();
+const cached=async()=>{try{return !!(await (await caches.open('ss-speech-test')).keys()).length}catch{return false}};cached().then(c=>$('del').hidden=!c);
+$('del').onclick=async()=>{await caches.delete('ss-speech-test');$('del').hidden=true;$('ls').textContent='Removed.'};
+$('load').onclick=()=>{$('load').disabled=true;$('pg').hidden=false;const t=performance.now();LS.s('ss-speech-step','loading the model');
+ W=new Worker(URL.createObjectURL(new Blob([WK],{type:'text/javascript'})));
+ const fail=m=>{LS.s('ss-speech-step',null);busy=false;ready=false;ui();$('pg').hidden=true;$('load').disabled=false;$('ls').textContent='It did not work: '+m;$('rs').textContent=''};W.onerror=e=>fail(e.message||'the worker stopped');
+ W.onmessage=e=>{const m=e.data;if(m.err)return fail(m.err);if(m.p!=null){$('pg').value=m.p;$('ls').textContent=m.p<1?'Fetching… '+Math.round(m.p*100)+'%':'Starting the model…'}
+  if(m.ready){LS.s('ss-speech-step',null);loadInfo={fetch:m.fetch,start:m.start,cache:m.cache};ready=true;$('pg').hidden=true;$('del').hidden=!m.kept;$('ls').textContent='Ready. '+(m.cache?'Taken from this device':'Fetched')+' in '+m.fetch.toFixed(0)+' s, started in '+m.start.toFixed(0)+' s.'+(m.kept?'':' This device did not keep a copy, so it will be fetched again next time.');ui()}
+  if(m.part)$('rs').textContent='Working… part '+m.part[0]+' of '+m.part[1]+'.';
+  if(m.done)finish(m)};
+ W.postMessage({load:1})};
+let AC;
+$('rec').onclick=async()=>{if(rec){const r=rec;rec=null;r.stop();return}
+ try{AC=AC||new (window.AudioContext||webkitAudioContext)();await AC.resume();const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,channelCount:1}});
+ const s=AC.createMediaStreamSource(st),n=AC.createScriptProcessor(4096,1,1),z=AC.createGain();z.gain.value=0;const b=[];n.onaudioprocess=e=>{b.push(e.inputBuffer.getChannelData(0).slice());if(rec){const q=b.length*4096/AC.sampleRate;$('rs').textContent='Recording '+q.toFixed(0)+' s';if(q>120)$('rec').click()}};s.connect(n);n.connect(z);z.connect(AC.destination);
+ rec={stop(){s.disconnect();n.disconnect();st.getTracks().forEach(t=>t.stop());$('rec').textContent='Start recording';let L=0;for(const c of b)L+=c.length;const x=new Float32Array(L);let o=0;for(const c of b){x.set(c,o);o+=c.length}go(x,AC.sampleRate)}};$('rec').textContent='Stop';$('rs').textContent='Recording…';$('res').hidden=true;$('au').pause();ui()}catch(e){rec=null;ui();$('rs').textContent='The microphone could not be opened: '+e.message}};
+$('file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{AC=AC||new (window.AudioContext||webkitAudioContext)();$('rs').textContent='Reading the recording…';const a=await AC.decodeAudioData(await f.arrayBuffer());if(a.duration>150){$('rs').textContent='This recording is '+Math.round(a.duration)+' s long. Please use one that holds a single daśinī.';return}go(a.getChannelData(0),a.sampleRate)}catch(x){$('rs').textContent='This file could not be read.'}};
+async function to16(x,sr){if(sr===16000)return x.slice();const o=new OfflineAudioContext(1,Math.ceil(x.length*16000/sr),16000),b=o.createBuffer(1,x.length,sr);b.copyToChannel(x,0);const s=o.createBufferSource();s.buffer=b;s.connect(o.destination);s.start();return (await o.startRendering()).getChannelData(0).slice()}
+function wav(x){const b=new DataView(new ArrayBuffer(44+x.length*2)),w=(o,s)=>[...s].forEach((c,i)=>b.setUint8(o+i,c.charCodeAt(0)));w(0,'RIFF');b.setUint32(4,36+x.length*2,true);w(8,'WAVEfmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,1,true);b.setUint32(24,16000,true);b.setUint32(28,32000,true);b.setUint16(32,2,true);b.setUint16(34,16,true);w(36,'data');b.setUint32(40,x.length*2,true);for(let i=0;i<x.length;i++)b.setInt16(44+i*2,Math.max(-1,Math.min(1,x[i]))*32767,true);return new Blob([b],{type:'audio/wav'})}
+async function go(x0,sr){busy=true;ui();$('res').hidden=true;$('rs').textContent='Working…';try{const x=await to16(x0,sr);let pk=0;for(const v of x)pk=Math.max(pk,Math.abs(v));if(x.length<32000||pk<.005){busy=false;ui();$('rs').textContent='Nothing could be heard in that recording. Please try again.';return}
+ const g=pk>0?.7/pk:1;for(let i=0;i<x.length;i++)x[i]*=g;
+ const u=$('au').src;$('au').src=URL.createObjectURL(wav(x));if(u)URL.revokeObjectURL(u);out={dur:x.length/16000};segs={};await new Promise(r=>setTimeout(r,30));
+ const t=performance.now(),fr=Core.frames(x),hz=[...fr.hz].filter(h=>h>0),F=Core.features(fr,Core.median(hz)||150);try{const G=Core.refer(F,P,{Lst:1.7,Hst:1.2,spec:Core.spec(x,fr.n)},false);if(G&&G.seg)segs.A=G.seg.map(q=>q[0]*.01)}catch{}out.app=(performance.now()-t)/1000;
+ LS.s('ss-speech-step','working on a daśinī');W.postMessage({x,syl:P.syl.map(a=>({t:a.t,wordEnd:a.wordEnd}))},[x.buffer])}catch(e){busy=false;ui();$('rs').textContent='It did not work: '+e.message}}
+function finish(m){LS.s('ss-speech-step',null);busy=false;ui();segs.S=m.on;out.model=m.sec;out.fit=m.fit;const ok=m.on.length&&m.fit>-1.2;
+ $('rs').textContent='Done.'+(ok?'':' The words heard do not match this daśinī well. Please check that the right one is chosen.');$('res').hidden=false;$('mA').disabled=!segs.A;
+ const d=DAS[$('pick').value];const rows=[['Daśinī',d.id.toUpperCase().replace('-',' ')],['Length of chanting',out.dur.toFixed(0)+' s'],['Speech model took',out.model.toFixed(1)+' s'],['App\'s present way took',out.app.toFixed(1)+' s'],['Loading',(loadInfo.cache?'from this device ':'fetched ')+loadInfo.fetch.toFixed(0)+' s, start '+loadInfo.start.toFixed(0)+' s'],['Match with the text',m.fit.toFixed(2)+' (nearer 0 is better)'],['Device memory',(navigator.deviceMemory?navigator.deviceMemory+' GB or more':'not told')+', '+(navigator.hardwareConcurrency||'?')+' cores']];
+ $('tb').textContent='';for(const r of rows){const tr=$('tb').insertRow();r.forEach(c=>tr.insertCell().textContent=c)}out.text=rows.map(r=>r.join(': ')).join('\n')+'\n'+navigator.userAgent;$('cs').textContent='';set('S')}
+function set(k){mode=k;$('mS').setAttribute('aria-pressed',k==='S');$('mA').setAttribute('aria-pressed',k==='A')}$('mS').onclick=()=>set('S');$('mA').onclick=()=>set('A');
+let cur=-1;(function tick(){const s=segs[mode],a=$('au');let k=-1;if(s&&!$('res').hidden&&(a.currentTime>0)){for(let i=0;i<s.length;i++)if(s[i]!=null&&s[i]<=a.currentTime+.02)k=i}if(k!==cur||(k>=0&&!els[k]?.classList.contains('on'))){els.forEach((e,i)=>e.classList.toggle('on',i===k));cur=k}requestAnimationFrame(tick)})();
+$('cp').onclick=async()=>{try{await navigator.clipboard.writeText(out.text);$('cs').textContent='Copied.'}catch{$('cs').textContent='Could not copy; a screenshot will do.'}};
+</script></body></html>
