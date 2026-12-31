@@ -447,7 +447,7 @@ const Core = (() => {
       for (let f = 0; f < F.n; f++) if (F.voiced[f]) F.rel[f] -= off;
       if (!forced) A = align(F, P, opt) || A;
     }
-    const { Lst, Hst } = opt; const S = P.syl, N = S.length;
+    const S = P.syl, N = S.length; const fitted = !opt.seg || opt.par || opt.fit === false ? null : fitPitch(F, S, A.seg, opt), Lst = fitted ? fitted.L : opt.Lst, Hst = fitted ? fitted.H : opt.Hst;
     // tempo: median frames per unit
     const spd = A.seg.map(([s, e], k) => speechCount(F, s, e) / S[k].units);
     const tpu = median(spd.filter(x => x > 0)) || A.tpu;
@@ -466,11 +466,12 @@ const Core = (() => {
       const v = core(F, s, e);
       // SVARA
       if (v.length >= 2) {
-        const m = a.svara === 'H' ? pct(v, 0.75) : median(v); r.pitch = m;
+        const m = fitted && fitted.rel[k] != null ? fitted.rel[k] : a.svara === 'H' ? pct(v, 0.75) : median(v); r.pitch = m;
         const pa = opt.par ? 0.6 : 1;   // pārāyaṇam: quicker, glides between notes; judge the direction more than the depth
-        if (a.svara === 'L') { r.svara = m <= -0.5 * Lst * k_ * pa ? 1 : m <= -0.2 * Lst * k_ * pa ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'L_high']); else if (m < -(4 * Lst + 4)) { r.svara = 0.6; r.issues.push(['svara', 'L_deep']); } }   // a deeper or stepped-down anudātta is the sampradāya; only a plunge far below is flagged
+        if (fitted && Math.abs(m) > Math.max(Lst, Hst) + 5) { r.pitch = null; }   // the tracker caught an overtone: not judged
+        else if (a.svara === 'L') { r.svara = m <= -0.5 * Lst * k_ * pa ? 1 : m <= -0.2 * Lst * k_ * pa ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'L_high']); else if (m < -(4 * Lst + 4)) { r.svara = 0.6; r.issues.push(['svara', 'L_deep']); } }   // a deeper or stepped-down anudātta is the sampradāya; only a plunge far below is flagged
         else if (a.svara === 'H') { const fh = opt.par && (a.pauseAfter || k === N - 1) ? 0.7 : 1; r.svara = m >= 0.5 * Hst * k_ * pa * fh ? 1 : m >= 0.2 * Hst * k_ * pa * fh ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', 'H_low']); }
-        else { const t = Math.min(Lst, Hst) / pa; const d = Math.abs(m); r.svara = d <= 0.45 * t / k_ ? 1 : d <= 0.8 * t / k_ ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', m > 0 ? 'M_high' : 'M_low']); drift.push([s, m]); }
+        else { const t = Math.min(Lst, Hst) / pa; const d = Math.abs(m); const ea = fitted ? 0.2 : 0; r.svara = d <= 0.45 * t / k_ + ea ? 1 : d <= 0.8 * t / k_ + ea ? 0.6 : 0; if (r.svara < 1) r.issues.push(['svara', m > 0 ? 'M_high' : 'M_low']); drift.push([s, m]); }
         // SAMA (steadiness within the vowel)
         let sd;
         if (a.svara === 'H') { // detrend: allow the rising glide
@@ -528,7 +529,7 @@ const Core = (() => {
     const cv = hr.length > 3 ? Math.sqrt(hr.reduce((p, x) => p + (x - hr.reduce((a, b) => a + b, 0) / hr.length) ** 2, 0) / hr.length) / (hr.reduce((a, b) => a + b, 0) / hr.length) : 0;
     const secPerUnit = tpu * HOP / SR;
     const breaks = res.filter(r => r.issues.some(i => i[0] === 'santana' && r.santana === 0)).length;
-    return { res, sc, offset: off, drift: slope, tempoCV: cv, secPerUnit, breaks, seg: A.seg, dur: (A.a1 - A.a0) * HOP / SR };
+    return { res, sc, step: fitted && { L: fitted.L, H: fitted.H, key: fitted.mid + off, drift: fitted.drift }, offset: off, drift: slope, tempoCV: cv, secPerUnit, breaks, seg: A.seg, dur: (A.a1 - A.a0) * HOP / SR };
   }
   // Anusvāra, anunāsika, virāma and sandhi checks. Thresholds were calibrated on a master recording of TB 1.1
   // (≈4,000 akṣaras) so that the masters' own chanting is flagged no more than ~2–5% of the time.
@@ -1008,6 +1009,17 @@ const Core = (() => {
     return Float32Array.from({ length: x.length }, (_, i) => y[i + 3 * H]);
   }
   // syllable starts (seconds) found by the speech model -> the frame spans that score() takes in opt.seg
+  // One pitch setting from the whole take: your key (it may drift slowly from sentence to sentence) and how far this voice goes down and up.
+  // Used only when enough akṣaras of each svara were heard; otherwise the calibration in Setup stays.
+  function fitPitch(F, S, seg, opt) {
+    const N = S.length, p = [], sent = []; let q = 0; for (let k = 0; k < N; k++) { sent[k] = q; if (S[k].pauseAfter) q++; const v = S[k].soft ? [] : core(F, seg[k][0], seg[k][1]); p[k] = v.length < 2 ? null : S[k].svara === 'H' ? pct(v, 0.75) : median(v); }
+    const all = p.filter(v => v != null); if (all.length < 40) return null; const m0 = median(all); for (let k = 0; k < N; k++) if (p[k] != null) p[k] = p[k] - m0 > 8 ? p[k] - 12 : m0 - p[k] > 8 ? p[k] + 12 : p[k];
+    const I = p.map((v, k) => k).filter(k => p[k] != null), nL = I.filter(k => S[k].svara === 'L').length, nH = I.filter(k => S[k].svara === 'H').length; if (nL < 6 || nH < 6) return null;
+    const n = sent[N - 1] + 1, key = new Array(n).fill(0); let L = opt.Lst, H = opt.Hst; const ex = k => S[k].svara === 'L' ? -L : S[k].svara === 'H' ? H : 0, wm = a => { a.sort((x, y) => x[0] - y[0]); let t = 0, u = 0; for (const z of a) t += z[1]; for (const z of a) { u += z[1]; if (u >= t / 2) return z[0]; } return 0; };
+    for (let r = 0; r < 8; r++) { for (let s = 0; s < n; s++) key[s] = wm(I.map(k => [p[k] - ex(k), Math.exp(-((sent[k] - s) ** 2) / 4.5)]));
+      const dn = I.filter(k => S[k].svara === 'L').map(k => key[sent[k]] - p[k]).filter(v => Math.abs(v) < 6), up = I.filter(k => S[k].svara === 'H').map(k => p[k] - key[sent[k]]).filter(v => Math.abs(v) < 6); if (dn.length > 4) L = Math.max(0.6, Math.min(5, median(dn))); if (up.length > 4) H = Math.max(0.4, Math.min(5, median(up))); }
+    const rel = p.map((v, k) => v == null ? null : v - key[sent[k]]); return { L, H, rel, mid: median(key), drift: Math.max(...key) - Math.min(...key) };
+  }
   function wordSeg(F, on) {
     if (!on || on.length < 1) return null; const n = on.length, f = on.map(t => t == null ? NaN : Math.round(t * 100));
     for (let k = 0; k < n; k++) if (isNaN(f[k])) { let j = k; while (j < n && isNaN(f[j])) j++; const a = k ? f[k - 1] : 0, b = j < n ? f[j] : a + 12 * (j - k + 1); for (let q = k; q < j; q++) f[q] = Math.round(a + (b - a) * (q - k + 1) / (j - k + 1)); }
@@ -1082,7 +1094,7 @@ function settle(d,i,x,len,sec,last){const q=S[i],lag=sec;const base=q.a;if(last&
   if(last){if(d.tail>25){if(nx)wel(nx[0]).className='w miss';q.why='the end did not match';log.push({s:i+1,v:'again',why:'end',heard:d.txt,sec});return again(q,'The end of the sentence was not as in the text. Once more, please.')}if(nx){wel(nx[0]).classList.add('next');say('Take your time. The next word is marked.')}}return}
  // the sentence was reached to its end: words first, then svara
  count(1);const bad=W.filter(over);let sv=[],hd=0;const t0=Math.max(0,d.on[0]-.15),endT=Math.min(len/16000,(d.off[q.b-base]||0)+.6),nextOn=d.on[q.b-base+1];const t1=nextOn!=null?Math.min(endT,nextOn-.05):endT;
- let fit=null;try{const u=Core.quieten(x.slice(t0*16000|0,t1*16000|0)),fr=Core.frames(u),F=Core.features(fr,BASE()),on=[];for(let k=q.a;k<=q.b;k++)on.push(d.on[k-base]==null?null:d.on[k-base]-t0);const sg=Core.wordSeg(F,on),R=sg&&Core.score(F,{syl:P.syl.slice(q.a,q.b+1)},{Lst:SET.Lst,Hst:SET.Hst,strict:'standard',spec:Core.spec(u,fr.n),seg:sg});if(R)fit=svFit(R.res.map(r=>r.pitch==null?null:r.pitch+(R.offset||0)),P.syl.slice(q.a,q.b+1).map(z=>z.svara),VK,SET);if(fit){hd=fit.heard;fit.r.forEach((g,k)=>{if(g===0)sv.push(q.a+k)})}}catch(e){}
+ let fit=null;try{const u=Core.quieten(x.slice(t0*16000|0,t1*16000|0)),fr=Core.frames(u),F=Core.features(fr,BASE()),on=[];for(let k=q.a;k<=q.b;k++)on.push(d.on[k-base]==null?null:d.on[k-base]-t0);const sg=Core.wordSeg(F,on),R=sg&&Core.score(F,{syl:P.syl.slice(q.a,q.b+1)},{Lst:SET.Lst,Hst:SET.Hst,fit:false,strict:'standard',spec:Core.spec(u,fr.n),seg:sg});if(R)fit=svFit(R.res.map(r=>r.pitch==null?null:r.pitch+(R.offset||0)),P.syl.slice(q.a,q.b+1).map(z=>z.svara),VK,SET);if(fit){hd=fit.heard;fit.r.forEach((g,k)=>{if(g===0)sv.push(q.a+k)})}}catch(e){}
  const known=VK.n>=4;
  clean(q);W.forEach(([a,b])=>wel(a).classList.add(over([a,b])?'miss':'hit'));sv.forEach(k=>els[k].classList.add('sv'));
  const svBad=known&&$('sv').checked&&sv.length>=3&&sv.length>=hd*.4;const rec={s:i+1,v:bad.length||svBad?'again':'right',words:W.map(([a,b])=>+c(a,b).toFixed(1)),svara:sv.length+' of '+hd,pit:fit?fit.rel.map((m,k)=>P.syl[q.a+k].t.normalize('NFD').replace(/[॒॑᳚]/g,'')+({L:'↓',H:'↑'}[P.syl[q.a+k].svara]||'')+(m==null?'?':(m>0?'+':'')+m.toFixed(1))).join(' ')+' · key '+fit.off.toFixed(1):'',dur:+(t1-t0).toFixed(1),sec:+sec.toFixed(1),heard:d.txt};log.push(rec);q.fit=bad.length?null:fit;
@@ -1133,7 +1145,7 @@ function fixReport(){log.unshift();const L=S.map((q,i)=>{const z=RES.r[i];return
 function put(){$('out').value=['Correct my take · '+id0().toUpperCase().replace('-',' '),`Threads: ${info.threads} · take ${(RES.x.length/16000).toFixed(0)} s · checked ${RES.sec.toFixed(1)} s after Finish · teacher's recording: ${TJ&&TJ.id===id0()?TJ.state:'not looked for'}`,...RES.rep,...(RES.sv?['Pitch from the whole take: '+RES.sv.state]:[]),...(log.length?['Repeats:',...log.map(z=>`${z.s}. ${z.v}${z.why?' ('+z.why+')':''}${z.words?' · words '+z.words.join(' '):''}${z.sec!=null?' · took '+(+z.sec).toFixed(1):''}${z.heard?' · heard: '+z.heard:''}`)]:[]),navigator.userAgent].join('\n');$('rep').hidden=false}
 // ---------- svara over the whole take: one key and one pair of steps for the daśinī, used here and for the repeats and Follow me live
 let PW=null;const CORESRC=$('coresrc').textContent;async function pitchAll(x){const me=RES,on=[],sent=[];S.forEach((q,i)=>{for(let k=q.a;k<=q.b;k++){sent[k]=i;on[k]=me.r[i].left?null:me.r[i].on[k-q.a]}});const t0=performance.now();me.sv={state:'reading the pitch…'};
- if(!PW)PW=new Worker(URL.createObjectURL(new Blob([CORESRC+'\n;const svFitAll='+svFitAll.toString()+';onmessage=e=>{const m=e.data;try{const P=Core.parse(m.text),u=Core.quieten(m.x),fr=Core.frames(u),F=Core.features(fr,m.set.base),sg=Core.wordSeg(F,m.on),R=sg&&Core.score(F,P,{Lst:m.set.Lst,Hst:m.set.Hst,strict:"standard",spec:Core.spec(u,fr.n),seg:sg}),f=R&&svFitAll(R.res.map(r=>r.pitch==null?null:r.pitch+(R.offset||0)),P.syl.map(z=>z.svara),m.sent,m.set);postMessage({f})}catch(x){postMessage({err:String(x)})}}'],{type:'text/javascript'})));
+ if(!PW)PW=new Worker(URL.createObjectURL(new Blob([CORESRC+'\n;const svFitAll='+svFitAll.toString()+';onmessage=e=>{const m=e.data;try{const P=Core.parse(m.text),u=Core.quieten(m.x),fr=Core.frames(u),F=Core.features(fr,m.set.base),sg=Core.wordSeg(F,m.on),R=sg&&Core.score(F,P,{Lst:m.set.Lst,Hst:m.set.Hst,fit:false,strict:"standard",spec:Core.spec(u,fr.n),seg:sg}),f=R&&svFitAll(R.res.map(r=>r.pitch==null?null:r.pitch+(R.offset||0)),P.syl.map(z=>z.svara),m.sent,m.set);postMessage({f})}catch(x){postMessage({err:String(x)})}}'],{type:'text/javascript'})));
  const d=await new Promise((res,rej)=>{PW.onmessage=e=>res(e.data);PW.onerror=e=>rej(Error(e.message));PW.postMessage({text:DAS[$('pick').value].text,x,on,sent,set:{base:SET.base,Lst:SET.Lst,Hst:SET.Hst}})});if(RES!==me)return;const f=d.f;if(!f){me.sv={state:'the pitch could not be read'+(d.err?': '+d.err:'')};return fixReport()}
  const bad=[];f.r.forEach((g,k)=>{if(g===0&&!me.bad.includes(sent[k])){bad.push(k);if(!st&&!TK)els[k].classList.add('sv')}});const kv=[...f.key].sort((a,b)=>a-b)[f.key.length>>1];
  VK.key=kv;VK.L=[];VK.H=[];f.rel.forEach((m,k)=>{if(m==null||Math.abs(m)>6)return;const v=P.syl[k].svara;if(v==='L')VK.L.push(-m);if(v==='H')VK.H.push(m)});VK.n=Math.max(4,VK.n);try{localStorage.setItem('ss-live-voice3',JSON.stringify(VK))}catch{}
