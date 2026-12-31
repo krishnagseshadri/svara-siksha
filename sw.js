@@ -1,11 +1,12 @@
 // Svara Śikṣā offline support. The app is one HTML file; keep a copy so it opens with no network.
 // Pages: network first (always re-checked with the server, so every update arrives on the next open), cached copy when offline.
+// The speech model for “Listen by words” (cache ss-speech-test) is kept by the app itself and never removed here.
 // Fonts: cached the first time they load. The practice-log sync (script.google.com) is never cached;
 // the app queues it and sends it when the network is back.
 const CACHE = 'svara-v1';
 const CORE = ['./', './index.html', './svara-siksha.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(CORE)).then(() => self.skipWaiting())); });
-self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE && !k.startsWith('ss-speech')).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', e => {
   const r = e.request, u = new URL(r.url);
   if (r.method !== 'GET') return;

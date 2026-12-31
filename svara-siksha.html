@@ -228,6 +228,7 @@ table.yt{border-collapse:collapse;font-size:14px}table.yt td,table.yt th{padding
   <div class="modes" id="modes" role="group" aria-label="How to practise"><button data-m="santhai:1">Santhai 1</button><button data-m="santhai:2">2</button><button data-m="santhai:half">½</button><button data-m="charcha">Charcha</button><button data-m="free">Free read</button><button class="gear" id="bGear" aria-expanded="false" title="More controls">⚙</button></div>
   <div id="sheet" class="sheet dev" aria-label="Chant sheet"></div>
   <div id="meaning" class="meaning" hidden></div>
+  <div id="words"></div>
   <div id="dock" class="dock" aria-label="Chanting controls"><button class="btn pri" id="dStart">▶ Start</button><button class="btn" id="dPause" disabled>⏸</button><button class="btn" id="dAgain" disabled>↺</button><button class="btn" id="dStop" disabled>■</button></div>
   <div id="swipeToast" class="swipeToast" hidden></div>
   <div class="legend"><span><b style="color:var(--lo)">blue</b> anudātta</span><span><b style="color:var(--hi)">orange</b> svarita</span><span><b class="dev" style="color:var(--acc)">.</b> viralam (VedaVMS period)</span><span><b style="background:light-dark(#f4f1f9,#24212b);border-radius:3px;padding:0 3px">faint lavender</b> sandhi sound: visarga → h’ / f’, anusvāra → varga nasal; tap the word for its rules — a missed one is pointed out after you chant</span><span>Tap any word for its rules</span></div>
@@ -355,6 +356,7 @@ table.yt{border-collapse:collapse;font-size:14px}table.yt td,table.yt th{padding
       <div class="row"><label class="tg">Reference note (Hz) <input type="number" id="sBase" min="70" max="500" step="1" style="width:100px"></label></div>
       <div class="row"><label class="tg">Anudātta step (semitones) <input type="number" id="sL" min="0.5" max="6" step="0.1" style="width:90px"></label><label class="tg">Svarita step <input type="number" id="sH" min="0.5" max="6" step="0.1" style="width:90px"></label></div>
       <div class="row"><label class="tg">Strictness <select id="sStrict"><option value="gentle">Gentle</option><option value="standard">Standard</option><option value="strict">Strict</option></select></label></div>
+      <div class="row"><button class="btn" id="wDel" hidden>Remove the speech model (200 MB) from this device</button><span class="note" id="wDelMsg"></span></div>
     </div>
     <div class="card">
       <h2 style="margin-top:0">Backup: your recordings on any device</h2>
@@ -1382,7 +1384,31 @@ const Core = (() => {
     virama: ['विरामः', 'Virāma', 'Final consonants sounded, no added vowel'],
     sandhi: ['सन्धिः', 'Sandhi', 'Visarga as h’ / f’, joined words unbroken, doubled consonants held'],
   };
-  return { TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
+  // takes a steady background (a fan, traffic) out of a recording: the level of each pitch band in its quietest moments is subtracted.
+  // Used only when marking by words; a quiet recording passes through almost unchanged.
+  function quieten(x, over = 2) {
+    const N = 1024, H = 256, B = N / 2 + 1, T = Math.ceil(x.length / H) + 3; if (T < 60) return x; const w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = Math.sin(Math.PI * (i + .5) / N);
+    const Re = new Float32Array(T * B), Im = new Float32Array(T * B), Pw = new Float32Array(T * B), re = new Float64Array(N), im = new Float64Array(N);
+    for (let t = 0; t < T; t++) { const o = (t - 3) * H; for (let i = 0; i < N; i++) { re[i] = (x[o + i] || 0) * w[i]; im[i] = 0; } fft(re, im); for (let b = 0; b < B; b++) { Re[t * B + b] = re[b]; Im[t * B + b] = im[b]; Pw[t * B + b] = re[b] * re[b] + im[b] * im[b]; } }
+    const R = 4, nz = new Float64Array(B), col = new Float64Array(T);   // power smoothed over about 0.15 s; its low percentile is the room
+    const sm = new Float32Array(T * B); for (let b = 0; b < B; b++) { let s = 0, c = 0; for (let t = 0; t < Math.min(R, T); t++) { s += Pw[t * B + b]; c++; } for (let t = 0; t < T; t++) { if (t + R < T) { s += Pw[(t + R) * B + b]; c++; } if (t - R - 1 >= 0) { s -= Pw[(t - R - 1) * B + b]; c--; } sm[t * B + b] = Math.max(0, s / c); } }
+    for (let b = 0; b < B; b++) { for (let t = 0; t < T; t++) col[t] = sm[t * B + b]; nz[b] = 1.7 * pct(col.subarray(6, T - 6), 0.08); }
+    const nb = nz.map((v, b) => Math.min(v, 1.6 * median(nz.subarray(Math.max(0, b - 12), Math.min(B, b + 13)))));   // the room has no sharp tones; the voice has
+    const y = new Float64Array(T * H + N); for (let t = 0; t < T; t++) {
+      for (let b = 0; b < B; b++) { const p = (sm[t * B + b] + Pw[t * B + b]) / 2 + 1e-20, g = Math.sqrt(Math.max(0.003, 1 - over * nb[b] / p)); re[b] = Re[t * B + b] * g; im[b] = -Im[t * B + b] * g; }
+      for (let b = B; b < N; b++) { re[b] = re[N - b]; im[b] = -im[N - b]; }
+      fft(re, im); for (let i = 0; i < N; i++) y[t * H + i] += re[i] / N * w[i] / 2; }
+    return Float32Array.from({ length: x.length }, (_, i) => y[i + 3 * H]);
+  }
+  // syllable starts (seconds) found by the speech model -> the frame spans that score() takes in opt.seg
+  function wordSeg(F, on) {
+    if (!on || on.length < 1) return null; const n = on.length, f = on.map(t => t == null ? NaN : Math.round(t * 100));
+    for (let k = 0; k < n; k++) if (isNaN(f[k])) { let j = k; while (j < n && isNaN(f[j])) j++; const a = k ? f[k - 1] : 0, b = j < n ? f[j] : a + 12 * (j - k + 1); for (let q = k; q < j; q++) f[q] = Math.round(a + (b - a) * (q - k + 1) / (j - k + 1)); }
+    for (let k = 1; k < n; k++) f[k] = Math.max(f[k], f[k - 1] + 2);
+    if (f[n - 1] >= F.n - 3) return null; let e = F.n - 1; while (e > f[n - 1] && !F.speech[e]) e--;
+    e = Math.max(f[n - 1] + 5, Math.min(e + 1, f[n - 1] + 120)); return f.map((a, k) => [a, k < n - 1 ? f[k + 1] : Math.min(F.n - 1, e)]);
+  }
+  return { wordSeg, quieten, TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 
@@ -2365,7 +2391,31 @@ const Core = (() => {
     virama: ['विरामः', 'Virāma', 'Final consonants sounded, no added vowel'],
     sandhi: ['सन्धिः', 'Sandhi', 'Visarga as h’ / f’, joined words unbroken, doubled consonants held'],
   };
-  return { TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
+  // takes a steady background (a fan, traffic) out of a recording: the level of each pitch band in its quietest moments is subtracted.
+  // Used only when marking by words; a quiet recording passes through almost unchanged.
+  function quieten(x, over = 2) {
+    const N = 1024, H = 256, B = N / 2 + 1, T = Math.ceil(x.length / H) + 3; if (T < 60) return x; const w = new Float64Array(N); for (let i = 0; i < N; i++) w[i] = Math.sin(Math.PI * (i + .5) / N);
+    const Re = new Float32Array(T * B), Im = new Float32Array(T * B), Pw = new Float32Array(T * B), re = new Float64Array(N), im = new Float64Array(N);
+    for (let t = 0; t < T; t++) { const o = (t - 3) * H; for (let i = 0; i < N; i++) { re[i] = (x[o + i] || 0) * w[i]; im[i] = 0; } fft(re, im); for (let b = 0; b < B; b++) { Re[t * B + b] = re[b]; Im[t * B + b] = im[b]; Pw[t * B + b] = re[b] * re[b] + im[b] * im[b]; } }
+    const R = 4, nz = new Float64Array(B), col = new Float64Array(T);   // power smoothed over about 0.15 s; its low percentile is the room
+    const sm = new Float32Array(T * B); for (let b = 0; b < B; b++) { let s = 0, c = 0; for (let t = 0; t < Math.min(R, T); t++) { s += Pw[t * B + b]; c++; } for (let t = 0; t < T; t++) { if (t + R < T) { s += Pw[(t + R) * B + b]; c++; } if (t - R - 1 >= 0) { s -= Pw[(t - R - 1) * B + b]; c--; } sm[t * B + b] = Math.max(0, s / c); } }
+    for (let b = 0; b < B; b++) { for (let t = 0; t < T; t++) col[t] = sm[t * B + b]; nz[b] = 1.7 * pct(col.subarray(6, T - 6), 0.08); }
+    const nb = nz.map((v, b) => Math.min(v, 1.6 * median(nz.subarray(Math.max(0, b - 12), Math.min(B, b + 13)))));   // the room has no sharp tones; the voice has
+    const y = new Float64Array(T * H + N); for (let t = 0; t < T; t++) {
+      for (let b = 0; b < B; b++) { const p = (sm[t * B + b] + Pw[t * B + b]) / 2 + 1e-20, g = Math.sqrt(Math.max(0.003, 1 - over * nb[b] / p)); re[b] = Re[t * B + b] * g; im[b] = -Im[t * B + b] * g; }
+      for (let b = B; b < N; b++) { re[b] = re[N - b]; im[b] = -im[N - b]; }
+      fft(re, im); for (let i = 0; i < N; i++) y[t * H + i] += re[i] / N * w[i] / 2; }
+    return Float32Array.from({ length: x.length }, (_, i) => y[i + 3 * H]);
+  }
+  // syllable starts (seconds) found by the speech model -> the frame spans that score() takes in opt.seg
+  function wordSeg(F, on) {
+    if (!on || on.length < 1) return null; const n = on.length, f = on.map(t => t == null ? NaN : Math.round(t * 100));
+    for (let k = 0; k < n; k++) if (isNaN(f[k])) { let j = k; while (j < n && isNaN(f[j])) j++; const a = k ? f[k - 1] : 0, b = j < n ? f[j] : a + 12 * (j - k + 1); for (let q = k; q < j; q++) f[q] = Math.round(a + (b - a) * (q - k + 1) / (j - k + 1)); }
+    for (let k = 1; k < n; k++) f[k] = Math.max(f[k], f[k - 1] + 2);
+    if (f[n - 1] >= F.n - 3) return null; let e = F.n - 1; while (e > f[n - 1] && !F.speech[e]) e--;
+    e = Math.max(f[n - 1] + 5, Math.min(e + 1, f[n - 1] + 120)); return f.map((a, k) => [a, k < n - 1 ? f[k + 1] : Math.min(F.n - 1, e)]);
+  }
+  return { wordSeg, quieten, TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 </script>
@@ -2427,7 +2477,7 @@ function show(v) { $$('nav button').forEach(b => b.setAttribute('aria-selected',
 // ---------- passage + sheet ----------
 function curPass() { return ALL().find(p => p.id === DB.cur) || BUILTIN[0]; }
 function loadPassage() {
-  PASS = curPass(); if (!PASS) return; DB.cur = PASS.id; P = Core.parse(PASS.text); range = null; report = null; selWord = null; colourBy = 'marks';
+  PASS = curPass(); if (!PASS) return; DB.cur = PASS.id; P = Core.parse(PASS.text); range = null; report = null; clearWords(); selWord = null; colourBy = 'marks';
   renderPicker(); renderRefRow(); renderTeachUI();
   $('#report').innerHTML = ''; $('#wordPanel').innerHTML = '';
   renderSheet(); renderMastery(); $('#pAdh').hidden = !ADH.items[PASS.id]; $('#bListenRef').hidden = !PASS.hasRef; refBuf = null; refSeg = null;
@@ -2818,8 +2868,9 @@ function renderRefRow() {
 // heavy analysis runs in a background worker so the page never freezes
 function runLocal(op, a, prog) {
   if (op === 'frames') { const fr = Core.framesProgress(a.x, prog); if (a.back) fr.x = a.x; return fr; }
-  if (op === 'take') { const x = Core.resample(a.all, a.sr), fr = Core.frames(x), F = Core.features(fr, a.base, a.floor), P = { syl: a.syl };
+  if (op === 'take') { const x0 = Core.resample(a.all, a.sr), x = a.on ? Core.quieten(x0) : x0, fr = Core.frames(x), F = Core.features(fr, a.base, a.floor), P = { syl: a.syl };
     const opt = Object.assign({}, a.opt, { spec: Core.spec(x, fr.n), refNas: a.ref && a.ref.nas });
+    if (a.on) { const sg = Core.wordSeg(F, a.on), W = sg && Core.score(F, P, Object.assign({}, opt, { seg: sg })); if (W) W.byWords = true; return W || null; }
     let R = Core.score(F, P, opt);
     // with the teacher's recording: find your syllables by following the teacher's (not by pitch alone), then judge them
     if (a.ref && a.ref.seg && a.ref.seg.length === a.syl.length) { let s0 = 0, s1 = F.n - 1; while (s0 < F.n && !F.speech[s0]) s0++; while (s1 > s0 && !F.speech[s1]) s1--;
@@ -2841,8 +2892,9 @@ const CW = (() => {
   const WSRC = `
 onmessage = e => { const { id, op, a } = e.data; try { let out;
   if (op === 'frames') { out = Core.framesProgress(a.x, p => postMessage({ id, prog: p })); if (a.back) { out.x = a.x; postMessage({ id, out }, [a.x.buffer, out.hz.buffer, out.db.buffer]); return; } }
-  else if (op === 'take') { const x = Core.resample(a.all, a.sr), fr = Core.frames(x), F = Core.features(fr, a.base, a.floor), P = { syl: a.syl };
+  else if (op === 'take') { const x0 = Core.resample(a.all, a.sr), x = a.on ? Core.quieten(x0) : x0, fr = Core.frames(x), F = Core.features(fr, a.base, a.floor), P = { syl: a.syl };
     const opt = Object.assign({}, a.opt, { spec: Core.spec(x, fr.n), refNas: a.ref && a.ref.nas });
+    if (a.on) { const sg = Core.wordSeg(F, a.on), W = sg && Core.score(F, P, Object.assign({}, opt, { seg: sg })); if (W) W.byWords = true; postMessage({ id, out: W || null }); return; }
     let R = Core.score(F, P, opt);
     // with the teacher's recording: find your syllables by following the teacher's (not by pitch alone), then judge them
     if (a.ref && a.ref.seg && a.ref.seg.length === a.syl.length) { let s0 = 0, s1 = F.n - 1; while (s0 < F.n && !F.speech[s0]) s0++; while (s1 > s0 && !F.speech[s1]) s1--;
@@ -3008,7 +3060,7 @@ async function startChant(mode) {
     hint('Listen to the count-in, then chant with the cursor. Each akṣara is coloured as you finish it.');
   } else hint('Chant at your own pace. Watch your pitch on the staff. Press Stop when you finish.');
   run = Object.assign(run || {}, { mode, sub, i0, i1, chunks, tStart, noise, sr: c.sampleRate });
-  $$('#sheet .ak').forEach(x => x.classList.remove('r-good', 'r-ok', 'r-bad')); $('#report').innerHTML = '';
+  $$('#sheet .ak').forEach(x => x.classList.remove('r-good', 'r-ok', 'r-bad')); $('#report').innerHTML = ''; clearWords();
   setBusy(true); drawLoop();
   if (mode === 'guided') run.autoStop = setTimeout(() => stopChant(), (tStart - c.currentTime + S.total + 1.2) * 1000);
 }
@@ -3053,7 +3105,8 @@ async function stopChant() {
   try { R = await job(true); }
   catch (e) { try { if (ref) { hint('Retrying without the reference…'); R = await job(false); ref = null; } else R = null; } catch (x) { R = null; } }
   clearInterval(tick);
-  if (!R) { hint('I could not hear enough chanting to analyse. Check the microphone and chant a little louder or closer.'); return; }
+  words.cap = R && R.byRef ? null : { all, sr: r.sr, syl: r.sub.syl, i0: r.i0, i1: r.i1, floor, opt, pid: PASS.id, mode: r.mode, R0: R || null, R1: null, sess: null, prev: null, shown: 0 }; words.msg = '';
+  if (!R) { hint('I could not hear enough chanting to analyse. Check the microphone and chant a little louder or closer.'); $('#report').innerHTML = ''; words.draw(); return; }
   const buf = ctx.createBuffer(1, all.length, r.sr); buf.copyToChannel(all, 0);
   take = { buf, seg: R.seg, i0: r.i0 };
   report = { R, byK: {}, i0: r.i0, i1: r.i1, mode: r.mode };
@@ -3063,9 +3116,58 @@ async function stopChant() {
   const sess = { pid: PASS.id, ts: Date.now(), mode: r.mode, full: r.i0 === 0 && r.i1 === P.syl.length - 1, i0: r.i0, i1: r.i1, sc: R.sc, dur: Math.round(R.dur), drift: +R.drift.toFixed(2), spu: +R.secPerUnit.toFixed(3),
     issues: R.res.flatMap(x => x.issues.filter(i => i[1] !== 'unvoiced' && x[i[0]] === 0).map(i => [x.k + r.i0, i[0], i[1]])).slice(0, 60) };
   DB.sessions.push(sess); if (DB.sessions.length > 3000) DB.sessions.splice(0, DB.sessions.length - 3000); save();
+  if (words.cap) { words.cap.sess = sess; words.cap.prev = prev; }
   colourBy = 'overall'; renderReport(prev); paintSheet(); renderMastery();
   hint('Done. Tap any akṣara to hear the guide, the reference, or your own take for that word.');
 }
+
+function clearWords() { try { words.cap = null; $('#words').innerHTML = ''; } catch (e) { } }
+// ---------- listen by words: a Sanskrit speech model finds each akṣara by its sound, for your own chanting in a noisy place.
+// It runs on this device after the take; the voice is not sent anywhere. The model (about 200 MB) is fetched only when asked for, and kept.
+const WORDS_SRC = "const ORT='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/',HF='https://huggingface.co/gnumanth/sushrota-sanskrit-asr-onnx/resolve/d320b7aada7f844b2c78d4f6c935aba77d0327a0/';\nconst FILES=[[ORT+'ort.wasm.min.js',53796,'b8a78c408c40da65fdc8ba0846f7b2948e92a4c6d6b23cc8e4165e428ad95443'],[ORT+'ort-wasm-simd-threaded.mjs',24738,'30ed0b5cd1182ede931fea448afb567d4dc705ec957af09f108a2be5f770dac3'],[ORT+'ort-wasm-simd-threaded.wasm',14848852,'4b884c203b0fa48d057be3332c65513ff85aa3c5bddd6946acc0fab7ecda001d'],[HF+'preprocessor.onnx',152338,'aab44917d3d894b2cfa84cffb8ac7ebe04c51540b3f3d565e6a7dc6e2630f859'],[HF+'sushrota_sanskrit_ctc_int8.onnx',187484189,'6a52c782ecbc3cfc389eac2832d069677c587b6693c2ca4e68ea7ad7d59f3e64']];\nconst SU=[\"<blank>\",\"<unk>\",\"्य\",\"्र\",\"्त\",\"्व\",\"▁स\",\"▁प\",\"▁त\",\"▁व\",\"ान\",\"र्\",\"ति\",\"म्\",\"▁क\",\"▁न\",\"त्\",\"्या\",\"ित\",\"▁अ\",\"न्\",\"मा\",\"▁य\",\"▁प्र\",\"▁द\",\"▁च\",\"▁म\",\"ार\",\"ाद\",\"ष्\",\"▁श\",\"स्य\",\"क्\",\"▁भ\",\"▁वि\",\"न्त\",\"स्त\",\"क्ष\",\"त्व\",\"ाव\",\"त्र\",\"▁इ\",\"ाय\",\"स्\",\"द्\",\"ां\",\"ेन\",\"्च\",\"र्व\",\"▁१\",\"ाम\",\"ते\",\"त्त\",\"प्र\",\"वि\",\"त्य\",\"क्त\",\"▁ज\",\"रा\",\"▁ग\",\"ेव\",\"▁ह\",\"▁ब\",\"र्थ\",\"नि\",\"ङ्\",\"▁ए\",\"ाप\",\"ष्ट\",\"ना\",\"या\",\"▁२\",\"मि\",\"न्द\",\"ेष\",\"्ञ\",\"ता\",\"▁आ\",\"श्च\",\"द्ध\",\"ुर\",\"िक\",\"यो\",\"भि\",\"पि\",\"▁र\",\"ात्\",\"था\",\"▁उ\",\"▁नि\",\"रि\",\"ान्\",\"▁०\",\"च्\",\"वा\",\"▁इति\",\"ज्ञ\",\"▁स्व\",\"तः\",\"मु\",\"▁वा\",\"दा\",\"▁सर्व\",\"दि\",\"ङ्ग\",\"▁ध\",\"ाः\",\"नु\",\"▁३\",\"र्त\",\"र्म\",\"ेद\",\"ूप\",\"तो\",\"ती\",\"ाध\",\"च्छ\",\"▁ल\",\"्म\",\"ाल\",\"ैव\",\"ान्त\",\"कार\",\"ेश\",\"न्य\",\"ास\",\"मान\",\"तु\",\"ये\",\"्रि\",\"▁एव\",\"द्व\",\"भाव\",\"▁भव\",\"्यं\",\"▁सु\",\"्रह\",\"▁पु\",\"▁४\",\"ग्\",\"▁श्र\",\"ने\",\"ादि\",\"ोऽ\",\"कृ\",\"ेण\",\"▁पर\",\"रण\",\"ानि\",\"ाह\",\"ाण\",\"द्य\",\"न्न\",\"ञ्च\",\"न्ध\",\"▁मह\",\"ब्\",\"ष्ठ\",\"▁सं\",\"सि\",\"्वा\",\"व्य\",\"ोप\",\"्\",\"▁\",\"ा\",\"त\",\"र\",\"ि\",\"य\",\"व\",\"न\",\"म\",\"स\",\"प\",\"े\",\"द\",\"क\",\"ु\",\"ं\",\"ो\",\"ः\",\"श\",\"ष\",\"च\",\"भ\",\"ह\",\"ध\",\"ण\",\"ग\",\"॒\",\"ी\",\"ज\",\"ल\",\"थ\",\"॑\",\"ृ\",\"अ\",\"ू\",\"ै\",\"ब\",\"१\",\"इ\",\"२\",\"ट\",\"०\",\"ञ\",\"ऽ\",\"३\",\"ङ\",\"ए\",\"ौ\",\"४\",\"ख\",\"आ\",\"५\",\"६\",\"उ\",\"७\",\"छ\",\"ड\",\"८\",\"९\",\"ठ\",\"घ\",\"फ\",\"ॐ\",\"ऋ\",\"ढ\",\"ई\",\"ँ\",\"ओ\",\"ऊ\",\"ऐ\",\"॰\",\"ळ\",\"ॄ\",\"़\",\"झ\",\"औ\",\"ॢ\",\"ॉ\",\"ॆ\",\"ऱ\",\"ऌ\",\"ऎ\",\"ॊ\",\"ॠ\",\"ॅ\",\"ऴ\",\"ऩ\",\"ऑ\",\"ॡ\",\"ऍ\",\"ॣ\",\"ऒ\",\"ॖ\"];let pre,asr;\nasync function get(i,store){const [n,size,sha]=FILES[i],u=n,TOT=FILES.reduce((a,f)=>a+f[1],0);const prog=d=>postMessage({p:Math.min(.999,(FILES.slice(0,i).reduce((a,f)=>a+f[1],0)+d)/TOT)});\n let r=store&&await store.match(u),hit=!!r;if(!r){r=await fetch(u);if(!r.ok)throw Error('the model could not be fetched ('+r.status+')')}\n const b=new Uint8Array(size),rd=r.body.getReader();let o=0;for(;;){const {done,value}=await rd.read();if(done)break;if(o+value.length>size)throw Error('the file has the wrong size');b.set(value,o);o+=value.length;prog(o)}if(o!==size)throw Error('the file came incomplete; please try again');\n const h=[...new Uint8Array(await crypto.subtle.digest('SHA-256',b))].map(x=>x.toString(16).padStart(2,'0')).join('');if(h!==sha){if(store)await store.delete(u);throw Error('the file is not the one tested')}\n let kept=hit;if(!hit&&store)try{await store.put(u,new Response(b));kept=true}catch{}return {b,hit,kept}}\nconst lsm=(E,T,V)=>{for(let t=0;t<T;t++){let m=-1e9;for(let v=0;v<V;v++)m=Math.max(m,E[t*V+v]);let s=0;for(let v=0;v<V;v++)s+=Math.exp(E[t*V+v]-m);s=m+Math.log(s);for(let v=0;v<V;v++)E[t*V+v]-=s}return E};\nasync function emit(x){const f=await pre.run({audio_signal:new ort.Tensor('float32',x,[1,x.length]),length:new ort.Tensor('int64',BigInt64Array.from([BigInt(x.length)]),[1])});const k=pre.outputNames,r=await asr.run({[asr.inputNames[0]]:f[k[0]],[asr.inputNames[1]]:f[k[1]]});const o=r[asr.outputNames[0]];return {E:lsm(Float32Array.from(o.data),o.dims[1],o.dims[2]),T:o.dims[1],V:o.dims[2]}}\nfunction nodes(syl){const ix=new Map();SU.forEach((t,i)=>ix.has(t)||ix.set(t,i));const L=Math.max(...SU.map(t=>t.length));let s='',own=[],st=true;syl.forEach((a,k)=>{let t=a.t.replace(/[ꣳꣴँ]/g,'ं').replace(/[^अ-हा-ौ्ंःृऋॄऌ]/g,'');if(st){t='▁'+t}s+=t;for(let i=0;i<t.length;i++)own.push(k);st=a.wordEnd});\n const N=[];for(let i=0;i<s.length;i++){let one=false;for(let n=1;n<=L&&i+n<=s.length;n++){const w=s.slice(i,i+n);if(ix.has(w)&&w!=='<blank>'&&w!=='<unk>'){N.push([i,i+n,ix.get(w)]);if(n===1)one=true}}if(!one||s[i]==='▁')N.push([i,i+1,-1])}return {N,own}}\nfunction viterbi(E,T,V,N,own){const P=own.length,M=N.length,NI=-1e9,ends=Array.from({length:P+1},()=>[]);N.forEach((n,m)=>ends[n[1]].push(m));let nd=new Float64Array(M).fill(NI),bl=new Float64Array(P+1).fill(NI);bl[0]=0;const Bn=new Int32Array(T*M),Bb=new Int32Array(T*(P+1)),em=new Float64Array(P+1),am=new Int32Array(P+1);\n for(let t=0;t<T;t++){for(let p=0;p<=P;p++){let b=NI,a=-1;for(const m of ends[p])if(nd[m]>b){b=nd[m];a=m}em[p]=b;am[p]=a}const n2=new Float64Array(M),b2=new Float64Array(P+1);\n  for(let m=0;m<M;m++){const [s,,k]=N[m],pen=k<0?-3:0;let v=nd[m],q=-1;if(bl[s]+pen>v){v=bl[s]+pen;q=-2}if(am[s]>=0&&N[am[s]][2]!==k&&em[s]+pen>v){v=em[s]+pen;q=am[s]}n2[m]=v+E[t*V+(k<0?0:k)];Bn[t*M+m]=q}\n  for(let p=0;p<=P;p++){const g=em[p]>bl[p];b2[p]=(g?em[p]:bl[p])+E[t*V];Bb[t*(P+1)+p]=g?am[p]:-1}nd=n2;bl=b2}\n let node=-1,pos=P,b=NI;for(const m of ends[P])if(nd[m]>b){b=nd[m];node=m}if(bl[P]>=b){b=bl[P];node=-1}if(b<-1e8)return {on:[],fit:-9};const ent=new Array(P).fill(null);\n for(let t=T-1;t>=0;t--){if(node>=0){const q=Bn[t*M+node];if(q===-1)continue;for(let c=N[node][0];c<N[node][1];c++)ent[c]=t;pos=N[node][0];node=q===-2?-1:q}else{const q=Bb[t*(P+1)+pos];if(q>=0)node=q}}\n const on=[];own.forEach((k,c)=>{if(ent[c]!=null&&(on[k]==null||ent[c]*.04<on[k]))on[k]=ent[c]*.04});return {on,fit:b/T}}\nonmessage=async e=>{try{const m=e.data;if(m.load){let store=null;try{store=await caches.open('ss-speech-test');if(navigator.storage?.persist)await navigator.storage.persist().catch(()=>0)}catch{}\n  const J=(b,t)=>URL.createObjectURL(new Blob([b],{type:t}));const js=await get(0,store),mj=await get(1,store),wa=await get(2,store);importScripts(J(js.b,'text/javascript'));ort.env.wasm.numThreads=1;ort.env.wasm.wasmPaths={mjs:J(mj.b,'text/javascript'),wasm:J(wa.b,'application/wasm')};let a=await get(3,store),b=await get(4,store),kept=b.kept;postMessage({p:1});const o={executionProviders:['wasm']};\n  pre=await ort.InferenceSession.create(a.b,o);a=null;asr=await ort.InferenceSession.create(b.b,o);b=null;postMessage({ready:1,kept});return}\n const t=performance.now(),x=m.x,W=16*16000,C=3*16000,H=640,parts=Math.max(1,Math.ceil((x.length-4*16000)/W));let all=[],V=0,T=0;\n for(let i=0;i<parts;i++){postMessage({part:[i+1,parts]});const a=i*W,z=i===parts-1?x.length:a+W,l=Math.max(0,a-C),r=Math.min(x.length,z+C),q=await emit(x.slice(l,r));V=q.V;const k0=(a-l)/H,k1=i===parts-1?q.T:k0+(z-a)/H;all.push(q.E.subarray(k0*V,k1*V));T+=k1-k0}\n const E=new Float32Array(T*V);let o=0;for(const p of all){E.set(p,o);o+=p.length}const {N,own}=nodes(m.syl),v=viterbi(E,T,V,N,own);postMessage({done:1,on:Array.from(v.on,z=>z??null),fit:v.fit,sec:(performance.now()-t)/1000})}catch(x){postMessage({err:String(x&&x.message||x)})}};\n";
+const words = {
+  cap: null, msg: '', warn: '', busy: false, kept: false, w: null, idle: 0,
+  ls(v) { try { if (v === undefined) return localStorage.getItem('ss-words-step'); v ? localStorage.setItem('ss-words-step', v) : localStorage.removeItem('ss-words-step'); } catch (e) { } return null; },
+  async look() { try { const ks = await (await caches.open('ss-speech-test')).keys(); this.kept = ks.some(k => /ctc_int8/.test(k.url)); } catch (e) { this.kept = false; } const b = $('#wDel'); if (b) b.hidden = !this.kept; this.paint(); },
+  box() { const c = this.cap; if (!c) return ''; const low = navigator.deviceMemory && navigator.deviceMemory < 4;
+    return `<div class="card" id="wBox"><div class="row"><button class="btn" id="wGo"></button><button class="btn" id="wBack" hidden></button></div><progress id="wBar" max="1" value="0" style="width:100%" hidden></progress><p class="note" id="wMsg" aria-live="polite"></p><p class="note">For a noisy place, or when the marks run ahead of you or fall behind. It finds each akṣara by its sound and marks this take again. Your voice stays on this device.${low ? ' This device may not have enough memory for it.' : ''}</p></div>`; },
+  paint() { const c = this.cap, g = $('#wGo'); if (!c || !g) return;
+    g.hidden = !!c.R1; g.disabled = this.busy; g.textContent = this.kept || this.w ? '◉ Listen by words' : '◉ Listen by words · 200 MB the first time';
+    const b = $('#wBack'); b.hidden = !(c.R1 && c.R0); b.disabled = this.busy; b.textContent = c.shown ? 'Show the first marks' : 'Show the marks by words'; $('#wMsg').textContent = this.msg; },
+  say(m, p) { this.msg = m; const e = $('#wMsg'), b = $('#wBar'); if (e) e.textContent = m; if (b) { b.hidden = p == null; if (p != null) b.value = p; } },
+  draw() { $('#words').innerHTML = this.box(); this.wire(); if (this.warn) { this.say(this.warn); this.warn = ''; } },
+  wire() { const g = $('#wGo'); if (!g) return; g.onclick = () => this.go(); $('#wBack').onclick = () => this.show(this.cap.shown ? 0 : 1); this.paint(); },
+  stop() { clearTimeout(this.idle); if (this.w) { this.w.terminate(); this.w = null; } this.ls(null); },
+  ask(m, tr, on) { return new Promise((res, rej) => { this.w.onerror = e => rej(new Error(e.message || 'the model stopped')); this.w.onmessage = e => { const d = e.data; if (d.err) rej(new Error(d.err)); else if (d.ready || d.done) res(d); else on(d); }; this.w.postMessage(m, tr || []); }); },
+  async go() {
+    const c = this.cap; if (!c || this.busy || run || ts) return; this.busy = true; this.paint(); clearTimeout(this.idle); const here = () => this.cap === c && PASS.id === c.pid;
+    try {
+      if (!this.w) { this.ls('loading the speech model'); this.say(this.kept ? 'Opening the speech model…' : 'Fetching the speech model…', 0);
+        this.w = new Worker(URL.createObjectURL(new Blob([WORDS_SRC], { type: 'text/javascript' })));
+        const d = await this.ask({ load: 1 }, null, m => { if (m.p != null) this.say(m.p >= 1 ? 'Starting the speech model…' : `${this.kept ? 'Opening' : 'Fetching'} the speech model… ${Math.round(m.p * 100)}%`, m.p); });
+        this.kept = !!d.kept; const b = $('#wDel'); if (b) b.hidden = !this.kept; }
+      this.ls('listening by words'); this.say('Listening to your take…', 0);
+      const x = await this.to16(c.all, c.sr); let pk = 0; for (const v of x) pk = Math.max(pk, Math.abs(v)); if (pk > 0) for (let i = 0; i < x.length; i++) x[i] *= 0.7 / pk;
+      const est = x.length / 16000 * 0.75, t0 = Date.now(), tk = setInterval(() => { const s = (Date.now() - t0) / 1000; this.say(`Listening to your take… ${Math.round(s)} s of about ${Math.round(Math.max(est, s))}`, Math.min(0.97, s / est)); }, 500);
+      let d; try { d = await this.ask({ x, syl: c.syl.map(a => ({ t: a.t, wordEnd: a.wordEnd })) }, [x.buffer], () => { }); } finally { clearInterval(tk); }
+      this.ls(null);
+      if (!d.on.length || d.fit < -1.2) { this.say('The words I heard do not match this text well, so the marks were left as they were.'); return; }
+      const on = c.syl.map((_, k) => d.on[k] ?? null);
+      const R = await CW('take', { all: c.all.slice(), sr: c.sr, base: DB.settings.base, floor: c.floor, opt: c.opt, syl: c.syl, on }, null, null, { ch: 'words', timeout: 90000 });
+      if (!R) { this.say('This take could not be marked by words.'); return; }
+      c.R1 = R; if (here()) { this.msg = ''; this.busy = false; this.show(1); }
+    } catch (e) { this.stop(); this.say('It did not work: ' + (e && e.message || e) + '. The marks were left as they were.'); }
+    finally { this.busy = false; const b = $('#wBar'); if (b) b.hidden = true; this.paint(); clearTimeout(this.idle); this.idle = setTimeout(() => { if (!this.busy) this.stop(); }, 60000); }
+  },
+  async to16(x, sr) { if (sr === 16000) return x.slice(); const o = new OfflineAudioContext(1, Math.ceil(x.length * 16000 / sr), 16000), b = o.createBuffer(1, x.length, sr); b.copyToChannel(x, 0); const s = o.createBufferSource(); s.buffer = b; s.connect(o.destination); s.start(); return (await o.startRendering()).getChannelData(0).slice(); },
+  show(k) { const c = this.cap, R = k ? c.R1 : c.R0; if (!R || PASS.id !== c.pid) return; c.shown = k; stopPlay();
+    const buf = ctx.createBuffer(1, c.all.length, c.sr); buf.copyToChannel(c.all, 0); take = { buf, seg: R.seg, i0: c.i0 };
+    report = { R, byK: {}, i0: c.i0, i1: c.i1, mode: c.mode }; R.res.forEach(x => report.byK[x.k + c.i0] = x);
+    const v = { sc: R.sc, dur: Math.round(R.dur), drift: +R.drift.toFixed(2), spu: +R.secPerUnit.toFixed(3), issues: R.res.flatMap(x => x.issues.filter(i => i[1] !== 'unvoiced' && x[i[0]] === 0).map(i => [x.k + c.i0, i[0], i[1]])).slice(0, 60) };
+    if (c.sess) Object.assign(c.sess, v); else { c.sess = Object.assign({ pid: c.pid, ts: Date.now(), mode: c.mode, full: c.i0 === 0 && c.i1 === P.syl.length - 1, i0: c.i0, i1: c.i1 }, v); DB.sessions.push(c.sess); }
+    save(); const hd = R.res.filter(r => r.svara != null).length; this.msg = k ? `These are the marks by words. Your svara could be heard on ${hd} of ${R.res.length} akṣaras${hd < R.res.length * 0.7 ? '; on the rest the room was too loud to judge it.' : '.'}` : 'These are the first marks.'; colourBy = 'overall'; renderReport(c.prev); paintSheet(); renderMastery(); hint(k ? 'Marked by words. Tap any akṣara to hear your own take for that word.' : 'Back to the first marks.'); }
+};
+(async () => { const s = words.ls(); if (s) { words.ls(null); words.warn = 'Last time the page stopped while ' + s + '. This device may not have enough memory for listening by words.'; } const b = $('#wDel'); if (b) b.onclick = async () => { words.stop(); try { await caches.delete('ss-speech-test'); } catch (e) { } await words.look(); $('#wDelMsg').textContent = 'Removed. It will be fetched again if you use “Listen by words”.'; }; words.look(); })();
 
 // ---------- practising with the teacher (santhai, charcha, chant together) ----------
 function sentences(i0, i1) { const out = []; let a = i0; for (let k = i0; k <= i1; k++) if (P.syl[k].pauseAfter || k === i1) { out.push([a, k]); a = k + 1; } return out; }
@@ -3346,7 +3448,7 @@ async function startTogether(i0, i1) {
     tStart = c.currentTime - tEl.currentTime / rr; live.t0 = tStart; myRun.tStart = tStart;
     clearTimeout(myRun.autoStop); myRun.autoStop = setTimeout(() => { if (run === myRun) stopChant(); }, ((tb - ta + 0.2) / rr - tEl.currentTime / rr + 1.2) * 1000);
   }, Math.max(0, (tStart - c.currentTime) * 1000));
-  $$('#sheet .ak').forEach(x => x.classList.remove('r-good', 'r-ok', 'r-bad')); $('#report').innerHTML = '';
+  $$('#sheet .ak').forEach(x => x.classList.remove('r-good', 'r-ok', 'r-bad')); $('#report').innerHTML = ''; clearWords();
   setBusy(true); drawLoop(); hint('Chant together with the teacher (headphones on). Each akṣara is coloured as you finish it.');
   run.autoStop = setTimeout(() => { if (run === myRun) stopChant(); }, (tStart - c.currentTime + (tb - ta + 0.2) / rr + 3) * 1000);
 }
@@ -3415,6 +3517,7 @@ function renderReport(prev) {
   <p>${esc(next || '')}</p>
   <p class="note">Tempo about ${R.secPerUnit.toFixed(2)} s per mātrā · reference note ${R.offset >= 0 ? '+' : ''}${R.offset.toFixed(1)} semitones from your calibration · drift ${R.drift >= 0 ? '+' : ''}${R.drift.toFixed(2)} semitones/min${Math.abs(R.drift) > 0.6 ? ' (your śruti is wandering: try the drone)' : ''} · ${R.breaks} break${R.breaks === 1 ? '' : 's'} in the flow.</p>
   ${top.length ? `<h2>Correct these first</h2><ul class="iss">${top.map(e => { const w = P.words[e.w]; return `<li><div class="wd dev">${esc(Core.wordText(P, w))}</div><div>${e.list.slice(0, 3).map(it => `<div><span class="tl">${esc(Core.ANGA[it.g][1])} · <span class="dev">${esc(P.syl[it.k].t)}</span>: ${esc(Core.TIPS[it.t][0])}.</span> ${esc(Core.TIPS[it.t][1])}</div>`).join('')}</div><div class="row"><button class="btn" data-i="guide" data-a="${w.i0}" data-b="${w.i1}">▶ Guide</button>${PASS.hasRef ? `<button class="btn" data-i="ref" data-a="${w.i0}" data-b="${w.i1}">▶ Reference</button>` : ''}<button class="btn" data-i="me" data-a="${w.i0}" data-b="${w.i1}">▶ Me</button><button class="btn" data-i="drill" data-a="${w.i0}" data-b="${w.i1}">Drill</button></div></li>`; }).join('')}</ul>` : '<p>Clean take: no akṣara needed correcting at this strictness. Try <b>Strict</b> in Setup, or a faster tempo.</p>'}${tpSummary(top.flatMap(e => e.list.map(it => it.t)))}`;
+  words.draw();
   $$('#report .ang').forEach(b => b.onclick = () => { colourBy = b.dataset.g; $$('#report .ang').forEach(x => x.setAttribute('aria-pressed', x === b)); paintSheet(); });
   $$('#report [data-i]').forEach(b => b.onclick = () => playWord(b.dataset.i, +b.dataset.a, +b.dataset.b));
 }
