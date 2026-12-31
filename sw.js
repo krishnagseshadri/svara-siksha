@@ -10,6 +10,10 @@ self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Pr
 self.addEventListener('fetch', e => {
   const r = e.request, u = new URL(r.url);
   if (r.method !== 'GET') return;
+  if (u.origin === location.origin && u.pathname.endsWith('/speech-live.html')) {   // the live test page may use several processor cores
+    e.respondWith(fetch(r, { cache: 'no-cache' }).then(res => { const h = new Headers(res.headers); h.set('Cross-Origin-Opener-Policy', 'same-origin'); h.set('Cross-Origin-Embedder-Policy', 'credentialless'); return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h }); }));
+    return;
+  }
   if (u.origin === location.origin) {
     e.respondWith(fetch(r, { cache: 'no-cache' }).then(res => { if (res.ok) { const cp = res.clone(); caches.open(CACHE).then(c => c.put(r, cp)); } return res; })
       .catch(() => caches.match(r, { ignoreSearch: true }).then(m => m || caches.match('./index.html'))));
