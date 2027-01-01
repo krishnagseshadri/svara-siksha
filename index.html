@@ -338,6 +338,13 @@ table.yt{border-collapse:collapse;font-size:14px}table.yt td,table.yt th{padding
     <div class="meter" style="margin-top:8px"><div class="bar"><span id="impBar"></span></div></div>
     <div class="note" id="impMsg"></div>
   </div>
+  <div class="card">
+    <h2 style="margin-top:0">Check cuts</h2>
+    <p class="note">When a whole recording is cut into daśinīs, a sentence can land in the one next door, mostly where lines repeat. This compares every piece with the text and moves such a sentence to its own daśinī. All sections together can take several minutes; keep this tab open.</p>
+    <div class="row"><select id="cutPrap" aria-label="Section to check"></select><button class="btn pri" id="cutGo">Check cuts</button><button class="btn" id="cutFix" hidden>Put them right</button><button class="btn" id="cutUndo" hidden>Undo</button></div>
+    <div class="note" id="cutMsg" aria-live="polite"></div>
+    <div id="cutList"></div>
+  </div>
   <div id="libList"></div>
   <div class="card">
     <h2 style="margin-top:0">Backup</h2>
@@ -1191,6 +1198,33 @@ const Core = (() => {
     }
     return { lowR, hiR };
   }
+  // ---------- are the stored pieces of a whole recording cut at the right sentences? ----------
+  // list: [{id, u:[units of each sentence], runs:[[s,e] seconds], dur}] in the order of the text, from one recording.
+  // The stretches of voice of all the pieces are laid against all the sentences (a stretch lasts about c0 + c1 × units);
+  // where a piece begins at another stretch than the text says, and clearly so, its boundary is wrong.
+  const voiceRuns = F => { const S = []; let s = -1, r = 0; const put = e => { if (e - s >= 15) S.push([s / 100, e / 100]); s = -1; }; for (let f = 0; f < F.n; f++) { if (F.speech[f]) { if (s < 0) s = f; r = 0; } else if (s >= 0 && ++r === 15) put(f - 14); } if (s >= 0) put(F.n); return S; };
+  const sentUnits = text => { const r = []; let u = 0; for (const y of parse(text).syl) { u += y.units; if (y.pauseAfter) { r.push(u); u = 0; } } if (u) r.push(u); return r; };
+  function cutCheck(list) {
+    const R = [], U = [], cb = [], sb = []; list.forEach((p, c) => { cb.push(R.length); sb.push(U.length); p.runs.forEach(r => R.push([c, r[0], r[1]])); U.push(...p.u); }); cb.push(R.length); sb.push(U.length);
+    const n = U.length, m = R.length; if (list.length < 2 || n < 12 || m < 12) return null;
+    const MV = [[1, 1, 0], [1, 2, 2], [1, 3, 4.5], [2, 1, 2], [3, 1, 4.5], [2, 3, 4], [0, 1, 6], [1, 0, 8]], cs = [0]; U.forEach(u => cs.push(cs[cs.length - 1] + u));
+    const dur = (j, w) => { let d = 0; for (let q = j; q < j + w; q++) d += R[q][2] - R[q][1] + (q > j && R[q][0] === R[q - 1][0] ? Math.min(0.3, R[q][1] - R[q - 1][2]) : 0); return d; };
+    // where the sentences of each piece would lie if its own boundaries were right: the search stays within 40 stretches of that
+    const mid = new Float64Array(n + 1); for (let c = 0; c < list.length; c++) for (let i = sb[c]; i <= sb[c + 1]; i++) mid[i] = cb[c] + (cb[c + 1] - cb[c]) * (i - sb[c]) / Math.max(1, sb[c + 1] - sb[c]);
+    const mc = (i, j, a, b, p, c0, c1) => { if (!a || !b) return p; const e = Math.log(dur(j, b) / (c0 * a + c1 * (cs[i + a] - cs[i]))); return p + Math.min(8, e * e / 0.045); };
+    const W = m + 1, lo = i => Math.max(0, Math.round(mid[i]) - 40), hi = i => Math.min(m, Math.round(mid[i]) + 40);
+    const run = (c0, c1, back) => { const D = new Float64Array((n + 1) * W).fill(1e9), B = new Int8Array((n + 1) * W); D[0] = 0;
+      for (let i = 0; i <= n; i++) for (let j = lo(i); j <= hi(i); j++) { const d = D[i * W + j]; if (d > 1e8) continue; MV.forEach(([a, b, p], q) => { if (i + a > n || j + b > m) return; const c = d + mc(i, j, a, b, p, c0, c1), k = (i + a) * W + j + b; if (c < D[k]) { D[k] = c; B[k] = q + 1; } }); }
+      const P = []; let i = n, j = m; while (i || j) { const q = B[i * W + j]; if (!q) return null; const [a, b] = MV[q - 1]; i -= a; j -= b; P.push([i, j, a, b]); }
+      let E = null; if (back) { E = new Float64Array((n + 1) * W).fill(1e9); E[n * W + m] = 0; for (let i = n; i >= 0; i--) for (let j = hi(i); j >= lo(i); j--) MV.forEach(([a, b, p]) => { if (i + a > n || j + b > m) return; const e = E[(i + a) * W + j + b]; if (e > 1e8) return; const c = e + mc(i, j, a, b, p, c0, c1); if (c < E[i * W + j]) E[i * W + j] = c; }); }
+      return { P: P.reverse(), D, E, c: D[n * W + m] }; };
+    const tot = R.reduce((a, r) => a + r[2] - r[1], 0); let c0 = 0.1 * tot / n, c1 = 0.9 * tot / cs[n], f = null;
+    for (let it = 0; it < 4; it++) { f = run(c0, c1, it === 3); if (!f) return null; if (it === 3) break; const xs = f.P.filter(p => p[2] === 1 && p[3] === 1).map(p => [U[p[0]], dur(p[1], 1)]); if (xs.length < 8) continue;
+      const mx = xs.reduce((a, x) => a + x[0], 0) / xs.length, my = xs.reduce((a, x) => a + x[1], 0) / xs.length, vx = xs.reduce((a, x) => a + (x[0] - mx) ** 2, 0), k = vx ? xs.reduce((a, x) => a + (x[0] - mx) * (x[1] - my), 0) / vx : my / mx; c1 = Math.max(0.4 * my / mx, Math.min(my / mx, k)); c0 = my - c1 * mx; }
+    const at = new Map(f.P.map(p => [p[0], p[1]])), wrong = [];
+    for (let c = 1; c < list.length; c++) { const j = at.get(sb[c]); if (j == null || j === cb[c]) continue; wrong.push({ c, by: j - cb[c], gain: Math.min(99, f.D[sb[c] * W + cb[c]] + f.E[sb[c] * W + cb[c]] - f.c), runs: R.slice(Math.min(j, cb[c]), Math.max(j, cb[c])).map(r => ({ c: r[0], s: r[1], e: r[2] })) }); }
+    return { wrong, cost: f.c / n, pace: [c0, c1], one: f.P.filter(p => p[2] === 1 && p[3] === 1).length / n };
+  }
   // ---------- Long recordings: split a whole praśna recording across its passages ----------
   // pieces: [{pi, units}] in reading order (text between stops). Returns {spans:[[f0,f1] per passage], quality, lead}
   function segmentLong(F, pieces, nPass, opt = {}) {
@@ -1424,7 +1458,7 @@ const Core = (() => {
     if (f[n - 1] >= F.n - 3) return null; let e = F.n - 1; while (e > f[n - 1] && !F.speech[e]) e--;
     e = Math.max(f[n - 1] + 5, Math.min(e + 1, f[n - 1] + 120)); return f.map((a, k) => [a, k < n - 1 ? f[k + 1] : Math.min(F.n - 1, e)]);
   }
-  return { wordSeg, quieten, TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
+  return { voiceRuns, sentUnits, cutCheck, wordSeg, quieten, TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 
@@ -2210,6 +2244,33 @@ const Core = (() => {
     }
     return { lowR, hiR };
   }
+  // ---------- are the stored pieces of a whole recording cut at the right sentences? ----------
+  // list: [{id, u:[units of each sentence], runs:[[s,e] seconds], dur}] in the order of the text, from one recording.
+  // The stretches of voice of all the pieces are laid against all the sentences (a stretch lasts about c0 + c1 × units);
+  // where a piece begins at another stretch than the text says, and clearly so, its boundary is wrong.
+  const voiceRuns = F => { const S = []; let s = -1, r = 0; const put = e => { if (e - s >= 15) S.push([s / 100, e / 100]); s = -1; }; for (let f = 0; f < F.n; f++) { if (F.speech[f]) { if (s < 0) s = f; r = 0; } else if (s >= 0 && ++r === 15) put(f - 14); } if (s >= 0) put(F.n); return S; };
+  const sentUnits = text => { const r = []; let u = 0; for (const y of parse(text).syl) { u += y.units; if (y.pauseAfter) { r.push(u); u = 0; } } if (u) r.push(u); return r; };
+  function cutCheck(list) {
+    const R = [], U = [], cb = [], sb = []; list.forEach((p, c) => { cb.push(R.length); sb.push(U.length); p.runs.forEach(r => R.push([c, r[0], r[1]])); U.push(...p.u); }); cb.push(R.length); sb.push(U.length);
+    const n = U.length, m = R.length; if (list.length < 2 || n < 12 || m < 12) return null;
+    const MV = [[1, 1, 0], [1, 2, 2], [1, 3, 4.5], [2, 1, 2], [3, 1, 4.5], [2, 3, 4], [0, 1, 6], [1, 0, 8]], cs = [0]; U.forEach(u => cs.push(cs[cs.length - 1] + u));
+    const dur = (j, w) => { let d = 0; for (let q = j; q < j + w; q++) d += R[q][2] - R[q][1] + (q > j && R[q][0] === R[q - 1][0] ? Math.min(0.3, R[q][1] - R[q - 1][2]) : 0); return d; };
+    // where the sentences of each piece would lie if its own boundaries were right: the search stays within 40 stretches of that
+    const mid = new Float64Array(n + 1); for (let c = 0; c < list.length; c++) for (let i = sb[c]; i <= sb[c + 1]; i++) mid[i] = cb[c] + (cb[c + 1] - cb[c]) * (i - sb[c]) / Math.max(1, sb[c + 1] - sb[c]);
+    const mc = (i, j, a, b, p, c0, c1) => { if (!a || !b) return p; const e = Math.log(dur(j, b) / (c0 * a + c1 * (cs[i + a] - cs[i]))); return p + Math.min(8, e * e / 0.045); };
+    const W = m + 1, lo = i => Math.max(0, Math.round(mid[i]) - 40), hi = i => Math.min(m, Math.round(mid[i]) + 40);
+    const run = (c0, c1, back) => { const D = new Float64Array((n + 1) * W).fill(1e9), B = new Int8Array((n + 1) * W); D[0] = 0;
+      for (let i = 0; i <= n; i++) for (let j = lo(i); j <= hi(i); j++) { const d = D[i * W + j]; if (d > 1e8) continue; MV.forEach(([a, b, p], q) => { if (i + a > n || j + b > m) return; const c = d + mc(i, j, a, b, p, c0, c1), k = (i + a) * W + j + b; if (c < D[k]) { D[k] = c; B[k] = q + 1; } }); }
+      const P = []; let i = n, j = m; while (i || j) { const q = B[i * W + j]; if (!q) return null; const [a, b] = MV[q - 1]; i -= a; j -= b; P.push([i, j, a, b]); }
+      let E = null; if (back) { E = new Float64Array((n + 1) * W).fill(1e9); E[n * W + m] = 0; for (let i = n; i >= 0; i--) for (let j = hi(i); j >= lo(i); j--) MV.forEach(([a, b, p]) => { if (i + a > n || j + b > m) return; const e = E[(i + a) * W + j + b]; if (e > 1e8) return; const c = e + mc(i, j, a, b, p, c0, c1); if (c < E[i * W + j]) E[i * W + j] = c; }); }
+      return { P: P.reverse(), D, E, c: D[n * W + m] }; };
+    const tot = R.reduce((a, r) => a + r[2] - r[1], 0); let c0 = 0.1 * tot / n, c1 = 0.9 * tot / cs[n], f = null;
+    for (let it = 0; it < 4; it++) { f = run(c0, c1, it === 3); if (!f) return null; if (it === 3) break; const xs = f.P.filter(p => p[2] === 1 && p[3] === 1).map(p => [U[p[0]], dur(p[1], 1)]); if (xs.length < 8) continue;
+      const mx = xs.reduce((a, x) => a + x[0], 0) / xs.length, my = xs.reduce((a, x) => a + x[1], 0) / xs.length, vx = xs.reduce((a, x) => a + (x[0] - mx) ** 2, 0), k = vx ? xs.reduce((a, x) => a + (x[0] - mx) * (x[1] - my), 0) / vx : my / mx; c1 = Math.max(0.4 * my / mx, Math.min(my / mx, k)); c0 = my - c1 * mx; }
+    const at = new Map(f.P.map(p => [p[0], p[1]])), wrong = [];
+    for (let c = 1; c < list.length; c++) { const j = at.get(sb[c]); if (j == null || j === cb[c]) continue; wrong.push({ c, by: j - cb[c], gain: Math.min(99, f.D[sb[c] * W + cb[c]] + f.E[sb[c] * W + cb[c]] - f.c), runs: R.slice(Math.min(j, cb[c]), Math.max(j, cb[c])).map(r => ({ c: r[0], s: r[1], e: r[2] })) }); }
+    return { wrong, cost: f.c / n, pace: [c0, c1], one: f.P.filter(p => p[2] === 1 && p[3] === 1).length / n };
+  }
   // ---------- Long recordings: split a whole praśna recording across its passages ----------
   // pieces: [{pi, units}] in reading order (text between stops). Returns {spans:[[f0,f1] per passage], quality, lead}
   function segmentLong(F, pieces, nPass, opt = {}) {
@@ -2443,7 +2504,7 @@ const Core = (() => {
     if (f[n - 1] >= F.n - 3) return null; let e = F.n - 1; while (e > f[n - 1] && !F.speech[e]) e--;
     e = Math.max(f[n - 1] + 5, Math.min(e + 1, f[n - 1] + 120)); return f.map((a, k) => [a, k < n - 1 ? f[k + 1] : Math.min(F.n - 1, e)]);
   }
-  return { wordSeg, quieten, TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
+  return { voiceRuns, sentUnits, cutCheck, wordSeg, quieten, TP, TPR, setTr: (a, b) => { TL = a; TH = b; }, tracker, followRef, setLam: v => LAM = v, setNas: (t, d, r) => { NAS_T = t; NAS_D = d; if (r != null) REF_T = r; }, spec, framesProgress, segmentLong, pieces, parse, hints, wordText, wordIast, resample, frames, features, makeStream, align, stops, refer, score, mfcc, varnaDist, dtwSeg, schedule, median, pct, st, TIPS, ANGA, SR, HOP };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 </script>
@@ -2915,6 +2976,7 @@ function runLocal(op, a, prog) {
       const z = Core.varnaDist(mu, mr, R.seg.map(([s, e]) => [s - ua, e - ua]), F.speech.subarray(ua), null, true);
       if (z) R = Core.score(F, P, opt, z) || R; }
     return R; }
+  if (op === 'runs') return Core.voiceRuns(Core.features(Core.frames(a.x)));
   if (op === 'long') { const fr = Core.framesProgress(a.x, prog), vh = []; for (let i = 0; i < fr.n; i += 3) if (fr.hz[i] > 0) vh.push(fr.hz[i]);
     const F = Core.features(fr, Core.median(vh) || 150); F.hz = fr.hz; return { x: a.x, R: Core.segmentLong(F, Core.pieces(a.texts), a.texts.length, { from: a.from || 0 }) }; }
   const fr = Core.frames(a.x), hz = [...fr.hz].filter(h => h > 0), F = Core.features(fr, Core.median(hz) || 150);
@@ -2941,6 +3003,7 @@ onmessage = e => { const { id, op, a } = e.data; try { let out;
       const z = Core.varnaDist(mu, mr, R.seg.map(([s, e]) => [s - ua, e - ua]), F.speech.subarray(ua), null, true);
       if (z) R = Core.score(F, P, opt, z) || R; }
     out = R; }
+  else if (op === 'runs') out = Core.voiceRuns(Core.features(Core.frames(a.x)));
   else if (op === 'long') { const fr = Core.framesProgress(a.x, p => postMessage({ id, prog: p })); const vh = []; for (let i = 0; i < fr.n; i += 3) if (fr.hz[i] > 0) vh.push(fr.hz[i]);
     const F = Core.features(fr, Core.median(vh) || 150); F.hz = fr.hz; const R = Core.segmentLong(F, Core.pieces(a.texts), a.texts.length, { from: a.from || 0 });
     postMessage({ id, out: { x: a.x, R } }, [a.x.buffer]); return; }
@@ -3835,6 +3898,7 @@ function guessPrap(name) {
 function renderImp() {
   const praps = [...new Set(BUILTIN.map(b => b.prap))], cur = $('#impPrap').value;
   $('#impPrap').innerHTML = '<option value="">Which section is it?</option>' + praps.map(p => `<option${p === cur ? ' selected' : ''}>${esc(p)}</option>`).join('');
+  try { cuts.fill(); } catch (e) { }
 }
 $('#impFile').onchange = e => {
   impFileObj = e.target.files[0] || null; if (!impFileObj) return;
@@ -3992,14 +4056,52 @@ $('#impGo').onclick = async () => {
       await idb.put('ref:' + list[i].id, await Pack.ref(x.subarray(s0, s1), 16000));
       list[i].hasRef = true; list[i].refStart = 0; list[i].refEnd = 0; bar(0.9 + 0.1 * (i + 1) / list.length);
     }
-    save(); refFor = null; refBuf = null; if (PASS && PASS.prap === prap) loadPassage(); else renderPicker();
+    save(); msg('Checking the cuts…'); let moved = []; try { moved = await cuts.afterImport(prap); } catch (e) { }
+    refFor = null; refBuf = null; if (PASS && PASS.prap === prap) loadPassage(); else renderPicker();
     const miss = list.filter((b, i) => R.spans[i][1] < 0), byG = [...new Set(miss.map(b => b.grp))].map(g => `${g} (${miss.filter(b => b.grp === g).length})`);
-    msg(`Done: ${found.length} of ${list.length} passages of ${prap} now have the reference voice${miss.length ? `. Not found in this recording: ${byG.slice(0, 12).join(', ')}${byG.length > 12 ? ' …' : ''}` : ''} (match score ${q.toFixed(3)}${sam ? '; in the Saṁhitā only the length and pace of the chanting can be checked, so make sure this is the right praśna' : q > 0.07 ? ', fair: spot-check a few passages' : ', good'}; ${(R.lead / 100).toFixed(0)} s before the text skipped: title, invocation, śānti${R.other && R.other.length ? `; ${R.other.length} stretches in another voice, such as an announcer, left out` : ''}). Open any of them on Practise and press ▶ Listen: reference.`);
+    msg(`Done: ${found.length} of ${list.length} passages of ${prap} now have the reference voice${miss.length ? `. Not found in this recording: ${byG.slice(0, 12).join(', ')}${byG.length > 12 ? ' …' : ''}` : ''} (match score ${q.toFixed(3)}${sam ? '; in the Saṁhitā only the length and pace of the chanting can be checked, so make sure this is the right praśna' : q > 0.07 ? ', fair: spot-check a few passages' : ', good'}; ${(R.lead / 100).toFixed(0)} s before the text skipped: title, invocation, śānti${R.other && R.other.length ? `; ${R.other.length} stretches in another voice, such as an announcer, left out` : ''})${moved.length ? `. ${moved.length} cut${moved.length > 1 ? 's' : ''} put right after a second check: ${moved.map(w => w.b.title).join(', ')}` : ''}. Open any of them on Practise and press ▶ Listen: reference.`);
   } catch (e) {
     msg(e.message === 'nomatch' ? `Could not match this recording to ${prap}. Check that it is the right section.` : 'Could not read this audio file. Try MP3, M4A or WAV, on a computer.'); bar(0);
   }
   $('#impGo').disabled = false;
 };
+
+// ---------- are the recordings cut at the right sentences? ----------
+// A whole-section recording is cut into one piece per daśinī by matching phrase lengths to the text. Where lines repeat, a sentence can land in the piece next door.
+// This lays all the pieces of a section against the text again and moves such a sentence to where it belongs. The pieces as they were are kept ('old:' keys) for Undo.
+const cuts = (() => {
+  const SURE = 4; let found = [], busy = false;
+  const clip = async p => { const b = await idb.get('ref:' + p.id); if (!b) return null; const x = (await new OfflineAudioContext(1, 1, 16000).decodeAudioData(await b.arrayBuffer())).getChannelData(0), s0 = Math.max(0, p.refStart || 0), s1 = p.refEnd > s0 ? p.refEnd : x.length / 16000; return x.slice(Math.floor(s0 * 16000), Math.floor(s1 * 16000)); };
+  const look = async (p, x) => ({ p, u: Core.sentUnits(p.text), runs: await CW('runs', { x }, null, null, { ch: 'runs', timeout: 60000 }) });
+  const secs = prap => BUILTIN.filter(b => b.prap === prap && !b.korvai && b.kind !== 'ts');
+  async function read(prap, say) { const L = secs(prap), chains = []; let c = null; for (let i = 0; i < L.length; i++) { say && say(i / L.length); const x = L[i].hasRef ? await clip(L[i]).catch(() => null) : null; if (!x || x.length < 16000) { c = null; continue; } const q = await look(L[i], x); if (!q.runs.length) { c = null; continue; } if (!c) chains.push(c = []); c.push(q); } return chains; }
+  const check = ch => { const r = Core.cutCheck(ch.map(q => ({ id: q.p.id, u: q.u, runs: q.runs }))); return !r ? [] : r.wrong.filter(w => w.gain >= SURE).map(w => { const back = w.by < 0, src = back ? w.c - 1 : w.c, n = Math.abs(w.by); return { ch, c: w.c, back, n, gain: w.gain, runs: w.runs, ok: n <= 6 && w.runs.every(r => r.c === src) && n < ch[src].runs.length, a: ch[w.c - 1].p, b: ch[w.c].p }; }); };
+  const fade = x => { const n = Math.min(160, x.length >> 1); for (let i = 0; i < n; i++) { x[i] *= i / n; x[x.length - 1 - i] *= i / n; } return x; };
+  const cat = (a, b) => { const g = 1600, o = new Float32Array(a.length + g + b.length); o.set(fade(a)); o.set(fade(b), a.length + g); return o; };
+  async function move(w) { const qa = w.ch[w.c - 1], qb = w.ch[w.c], A = await clip(qa.p), B = await clip(qb.p), ra = qa.runs, rb = qb.runs, S = (x, s, e) => x.slice(Math.max(0, Math.round(s * 16000)), Math.min(x.length, Math.round(e * 16000)));
+    let a, b; if (w.back) { const k = ra.length - w.n, pe = ra[k - 1][1], ms = ra[k][0]; a = S(A, 0, Math.min(pe + 0.3, ms - 0.04)); b = cat(S(A, Math.max(pe + 0.04, ms - 0.3), ra[ra.length - 1][1] + 0.12), S(B, rb[0][0] - 0.1, 1e9)); }
+    else { const me = rb[w.n - 1][1], ns = rb[w.n][0]; a = cat(S(A, 0, ra[ra.length - 1][1] + 0.1), S(B, rb[0][0] - 0.12, Math.min(me + 0.3, ns - 0.04))); b = S(B, Math.max(me + 0.04, ns - 0.3), 1e9); }
+    const old = DB.cuts ||= {};
+    for (const [q, x] of [[qa, a], [qb, b]]) { const p = q.p, k = 'old:' + p.id; if (!old[p.id]) { await idb.put(k, await idb.get('ref:' + p.id)); old[p.id] = [p.refStart || 0, p.refEnd || 0]; } await idb.put('ref:' + p.id, await Pack.ref(x, 16000)); p.refStart = 0; p.refEnd = 0; Object.assign(q, await look(p, x)); }
+    save(); if (PASS && (PASS.id === qa.p.id || PASS.id === qb.p.id)) { refFor = null; refBuf = null; } }
+  // puts right everything that is sure in one chain of pieces; returns what was moved
+  async function mend(ch) { const done = [], seen = new Set(); for (let i = 0; i < 24; i++) { const w = check(ch).find(w => w.ok && !seen.has(w.b.id)); if (!w) break; seen.add(w.b.id); await move(w); done.push(w); } return done; }
+  const sent = (p, last) => { const q = p.text.split(/[।॥]/).map(t => t.trim()).filter(Boolean); return last ? q[q.length - 1] : q[0]; };
+  const nm = p => p.title, msg = t => $('#cutMsg').textContent = t;
+  function draw() { const L = $('#cutList'); L.innerHTML = found.map((w, i) => `<div class="row"><button class="btn" data-cp="${i}">▶</button><span class="note"><b>${esc(nm(w.b))}</b>: ${w.ok ? `${w.back ? `its beginning <span class="dv">${esc(sent(w.b))}</span> is at the end of ${esc(nm(w.a))}` : `it begins with the end of ${esc(nm(w.a))}, <span class="dv">${esc(sent(w.a, 1))}</span>`}` : 'the cut is too far off to move; import this section again'}</span></div>`).join('');
+    L.querySelectorAll('[data-cp]').forEach(b => b.onclick = async () => { const w = found[+b.dataset.cp], x = await clip(w.back ? w.a : w.b), c = AC(), y = x.slice(Math.max(0, Math.round((w.runs[0].s - 0.1) * 16000)), Math.round((w.runs[w.runs.length - 1].e + 0.1) * 16000)), B = c.createBuffer(1, y.length, 16000); B.copyToChannel(y, 0); playBuf(B, 0, y.length / 16000); });
+    $('#cutFix').hidden = !found.some(w => w.ok); $('#cutUndo').hidden = !Object.keys(DB.cuts || {}).length; }
+  function fill() { const s = $('#cutPrap'), v = s.value, P = [...new Set(BUILTIN.filter(b => b.hasRef && !b.korvai && b.kind !== 'ts').map(b => b.prap))]; s.innerHTML = '<option value="">All my sections</option>' + P.map(p => `<option${p === v ? ' selected' : ''}>${esc(p)}</option>`).join(''); $('#cutGo').disabled = busy || !P.length; $('#cutUndo').hidden = !Object.keys(DB.cuts || {}).length; }
+  const lock = v => { busy = v; for (const k of ['#cutGo', '#cutFix', '#cutUndo', '#cutPrap']) $(k).disabled = v; };
+  $('#cutGo').onclick = async () => { const P = $('#cutPrap').value ? [$('#cutPrap').value] : [...$('#cutPrap').options].map(o => o.value).filter(Boolean); found = []; draw(); lock(true); let bad = 0;
+    for (let i = 0; i < P.length; i++) { const say = f => msg(`Checking ${P[i]}${P.length > 1 ? ` (${i + 1} of ${P.length})` : ''}: ${Math.round(f * 100)}%${found.length ? ` · ${found.length} found so far` : ''}`); try { for (const ch of await read(P[i], say)) found.push(...check(ch)); } catch (e) { bad++; } draw(); }
+    lock(false); draw(); msg((found.length ? `${found.length} cut${found.length > 1 ? 's' : ''} in the wrong place. Press ▶ to hear the misplaced part, then “Put them right”.` : 'All cuts agree with the text.') + (bad ? ` ${bad} section(s) could not be read.` : '')); };
+  $('#cutFix').onclick = async () => { lock(true); let n = 0; try { const chs = [...new Set(found.filter(w => w.ok).map(w => w.ch))]; for (const ch of chs) { msg('Putting them right…'); n += (await mend(ch)).length; } found = found.filter(w => !w.ok); msg(`${n} put right. The pieces as they were are kept; Undo brings them back.`); } catch (e) { msg('Could not finish: ' + e.message + '. Press Undo to bring the pieces back.'); } lock(false); draw(); if (PASS && PASS.hasRef && !refBuf) loadPassage(); };
+  $('#cutUndo').onclick = async () => { lock(true); try { for (const [id, [s, e]] of Object.entries(DB.cuts || {})) { const o = await idb.get('old:' + id), p = BUILTIN.find(b => b.id === id); if (o && p) { await idb.put('ref:' + id, o); p.refStart = s; p.refEnd = e; p.hasRef = true; } await idb.del('old:' + id); delete DB.cuts[id]; } save(); msg('The pieces are back as they were.'); refFor = null; refBuf = null; if (PASS) loadPassage(); } catch (e) { msg('Could not undo: ' + e.message); } found = []; lock(false); draw(); };
+  // after an import: the same check, put right at once
+  async function afterImport(prap) { for (const b of secs(prap)) if (DB.cuts && DB.cuts[b.id]) { await idb.del('old:' + b.id).catch(() => { }); delete DB.cuts[b.id]; } const d = []; for (const ch of await read(prap)) d.push(...await mend(ch)); fill(); draw(); return d; }
+  return { fill, afterImport };
+})();
 
 // ---------- setup / calibration ----------
 function renderSetup() {
